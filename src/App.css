@@ -326,9 +326,9 @@ button {
 }
 
 .format-chip:hover {
-  color: #145fc8;
-  border-color: rgba(45, 121, 234, 0.26);
-  background: rgba(247, 251, 255, 0.82);
+  color: #1f2937;
+  border-color: rgba(17, 24, 39, 0.18);
+  background: rgba(255, 255, 255, 0.88);
 }
 
 .settings-row {
@@ -454,12 +454,12 @@ button {
 
 .button-primary {
   color: #ffffff;
-  background: var(--accent);
+  background: rgba(17, 24, 39, 0.86);
   font-weight: 700;
 }
 
 .button-primary:hover {
-  background: rgba(17, 24, 39, 0.92);
+  background: rgba(17, 24, 39, 0.96);
 }
 
 .status-panel {
@@ -919,11 +919,11 @@ button {
   height: 100%;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--surface-card);
-  padding: 22px 26px 18px;
+  padding: 18px 22px 14px;
   min-height: 0;
 }
 
@@ -1066,7 +1066,7 @@ button {
 }
 
 .ai-message-user .ai-message-body {
-  background: rgba(17, 24, 39, 0.84);
+  background: rgba(17, 24, 39, 0.9);
   color: #fff;
   border-radius: 14px 14px 4px 14px;
   padding: 10px 14px;
@@ -1156,6 +1156,60 @@ button {
   padding: 10px 12px;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.ai-message-fold {
+  border: 1px solid rgba(17, 24, 39, 0.08);
+  border-radius: 12px;
+  background: rgba(247, 248, 250, 0.72);
+  overflow: clip;
+}
+
+.ai-message-fold summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  cursor: pointer;
+  user-select: none;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ai-message-fold summary::-webkit-details-marker {
+  display: none;
+}
+
+.ai-message-fold summary::after {
+  content: "展开";
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.ai-message-fold[open] summary::after {
+  content: "收起";
+}
+
+.ai-message-fold-hint {
+  min-width: 0;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ai-message-fold-body {
+  display: grid;
+  gap: 10px;
+  padding: 0 12px 12px;
 }
 
 /* ============ Plan card ============ */
@@ -1351,7 +1405,7 @@ button {
 }
 
 .syntax-keyword {
-  color: #004782;
+  color: #1f2937;
   font-weight: 600;
 }
 
@@ -1365,7 +1419,7 @@ button {
 }
 
 .syntax-flag {
-  color: #0060ab;
+  color: #374151;
 }
 
 .syntax-number {
@@ -1376,31 +1430,27 @@ button {
 
 .ai-composer {
   border-top: 1px solid var(--line);
-  padding-top: 12px;
+  padding-top: 10px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .ai-command-palette {
   display: grid;
-  gap: 10px;
-  padding: 12px;
-  border: 1px solid rgba(17, 24, 39, 0.12);
-  border-radius: 12px;
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.82), rgba(247, 248, 250, 0.66)),
-    var(--control);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.72),
-    0 10px 32px rgba(17, 24, 39, 0.06);
+  gap: 4px;
+  padding: 0;
+  border-radius: 18px;
+  background: transparent;
+  box-shadow: none;
 }
 
-.ai-command-palette:focus-within {
-  border-color: rgba(17, 24, 39, 0.22);
+.ai-command-palette:focus-within .ai-textarea {
+  border-color: rgba(17, 24, 39, 0.14);
+  background: rgba(255, 255, 255, 0.72);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.78),
-    0 12px 34px rgba(17, 24, 39, 0.1);
+    0 8px 24px rgba(17, 24, 39, 0.1);
 }
 
 .ai-chips {
@@ -1461,48 +1511,53 @@ button {
 }
 
 .ai-attach {
-  width: 36px;
-  height: 36px;
+  width: 32px;
+  height: 32px;
   display: grid;
   place-items: center;
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.62);
-  border: 1px solid rgba(17, 24, 39, 0.1);
+  background: rgba(255, 255, 255, 0.64);
+  border: 1px solid rgba(17, 24, 39, 0.08);
   color: var(--secondary);
   cursor: pointer;
 }
 
 .ai-attach:hover {
-  background: rgba(17, 24, 39, 0.08);
+  background: rgba(17, 24, 39, 0.06);
   color: var(--accent-strong);
 }
 
 .ai-attach .icon {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
 }
 
 .ai-textarea {
   width: 100%;
   resize: vertical;
-  min-height: 82px;
-  max-height: 220px;
-  padding: 8px 6px 4px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
+  min-height: 44px;
+  height: 44px;
+  max-height: 180px;
+  padding: 10px 14px;
+  border: 1px solid rgba(17, 24, 39, 0.12);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.66);
   color: var(--text);
   font: inherit;
-  font-size: 15px;
+  font-size: 14px;
   line-height: 22px;
+  transition: box-shadow 0.2s ease, border-color 0.2s ease, background 0.2s ease;
 }
 
 .ai-textarea::placeholder {
-  color: rgba(67, 70, 85, 0.58);
+  color: rgba(67, 70, 85, 0.5);
 }
 
 .ai-textarea:focus {
   outline: none;
+  border-color: rgba(17, 24, 39, 0.18);
+  background: rgba(255, 255, 255, 0.84);
+  box-shadow: 0 8px 28px rgba(17, 24, 39, 0.08);
 }
 
 .ai-detected-row {
@@ -1511,7 +1566,8 @@ button {
   justify-content: space-between;
   gap: 6px;
   flex-wrap: wrap;
-  min-height: 28px;
+  min-height: 0;
+  padding: 4px 0 0;
 }
 
 .ai-detected-chips {
@@ -1548,18 +1604,18 @@ button {
 
 .ai-command-actions {
   display: grid;
-  grid-template-columns: auto minmax(140px, 1fr) auto;
-  gap: 8px;
+  grid-template-columns: auto minmax(100px, 1fr) auto;
+  gap: 6px;
   align-items: center;
-  padding-top: 8px;
-  border-top: 1px solid rgba(17, 24, 39, 0.08);
+  padding-top: 6px;
+  border-top: 1px solid rgba(17, 24, 39, 0.06);
 }
 
 .ai-target {
   width: 100%;
-  height: 36px;
-  padding: 0 12px;
-  border: 1px solid rgba(17, 24, 39, 0.1);
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid rgba(17, 24, 39, 0.08);
   border-radius: 8px;
   background: rgba(255, 255, 255, 0.56);
   font: inherit;
@@ -1574,23 +1630,24 @@ button {
 
 .ai-send {
   justify-content: center;
-  min-width: 96px;
-  height: 38px;
+  min-width: 80px;
+  height: 34px;
   color: rgba(255, 255, 255, 0.96);
-  background: rgba(17, 24, 39, 0.82);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(17, 17, 18, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.16),
-    0 8px 22px rgba(17, 24, 39, 0.12);
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 6px 16px rgba(17, 24, 39, 0.12);
   backdrop-filter: blur(12px);
 }
 
 .ai-send:hover {
-  background: rgba(17, 24, 39, 0.9);
+  background: rgba(17, 24, 39, 0.96);
 }
 
 .ai-send:disabled {
-  background: rgba(17, 24, 39, 0.5);
+  background: rgba(17, 24, 39, 0.58);
 }
 
 .ai-hint {

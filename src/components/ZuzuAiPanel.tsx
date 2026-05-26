@@ -590,6 +590,8 @@ function MessageBubble({
 
   // assistant
   if (message.kind === "execution") {
+    const detailsOpen = message.status === "running" || message.status === "pending";
+
     return (
       <article className="ai-message ai-message-assistant">
         <span className="ai-message-mark" aria-hidden>
@@ -609,49 +611,67 @@ function MessageBubble({
               </div>
             </div>
           ) : null}
-          {message.executionOutput ? (
-            <div className="plan-output">
-              <div>
-                <strong>输出：</strong>
-                <span title={message.executionOutput.outputPath}>
-                  {message.executionOutput.outputPath
-                    ? basename(message.executionOutput.outputPath)
-                    : "（未提供输出路径）"}
+          {message.executionOutput || message.error || message.failureContext ? (
+            <details className="ai-message-fold" open={detailsOpen}>
+              <summary>
+                <span>
+                  {message.status === "error" ? "查看失败详情" : "查看执行详情"}
                 </span>
-                <span className="plan-output-duration">
-                  · {formatDuration(message.executionOutput.durationMs)}
+                <span className="ai-message-fold-hint">
+                  {message.executionOutput
+                    ? `${basename(message.executionOutput.outputPath) || "输出结果"}`
+                    : message.failureContext
+                      ? "包含失败上下文"
+                      : ""}
                 </span>
+              </summary>
+              <div className="ai-message-fold-body">
+                {message.executionOutput ? (
+                  <div className="plan-output">
+                    <div>
+                      <strong>输出：</strong>
+                      <span title={message.executionOutput.outputPath}>
+                        {message.executionOutput.outputPath
+                          ? basename(message.executionOutput.outputPath)
+                          : "（未提供输出路径）"}
+                      </span>
+                      <span className="plan-output-duration">
+                        · {formatDuration(message.executionOutput.durationMs)}
+                      </span>
+                    </div>
+                    {message.executionOutput.outputPath ? (
+                      <button
+                        className="button button-muted button-with-icon"
+                        type="button"
+                        onClick={() => onReveal(message.executionOutput!)}
+                      >
+                        <Icon name="openFolder" />
+                        打开所在文件夹
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+                {message.error ? (
+                  <pre className="ai-message-error">{message.error}</pre>
+                ) : null}
+                {message.status === "error" && message.failureContext ? (
+                  <div className="ai-repair-row">
+                    <button
+                      type="button"
+                      className="button button-primary button-with-icon"
+                      onClick={onRepair}
+                      disabled={sending}
+                    >
+                      <Icon name="spark" />
+                      让 AI 修一下
+                    </button>
+                    <span className="ai-repair-hint">
+                      把 stderr/stdout 截断后交给 LLM 给修复建议（可能附一个新 plan）。
+                    </span>
+                  </div>
+                ) : null}
               </div>
-              {message.executionOutput.outputPath ? (
-                <button
-                  className="button button-muted button-with-icon"
-                  type="button"
-                  onClick={() => onReveal(message.executionOutput!)}
-                >
-                  <Icon name="openFolder" />
-                  打开所在文件夹
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-          {message.error ? (
-            <pre className="ai-message-error">{message.error}</pre>
-          ) : null}
-          {message.status === "error" && message.failureContext ? (
-            <div className="ai-repair-row">
-              <button
-                type="button"
-                className="button button-primary button-with-icon"
-                onClick={onRepair}
-                disabled={sending}
-              >
-                <Icon name="spark" />
-                让 AI 修一下
-              </button>
-              <span className="ai-repair-hint">
-                把 stderr/stdout 截断后交给 LLM 给修复建议（可能附一个新 plan）。
-              </span>
-            </div>
+            </details>
           ) : null}
         </div>
       </article>
