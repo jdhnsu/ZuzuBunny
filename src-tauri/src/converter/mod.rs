@@ -1,3 +1,6 @@
+pub mod archive;
+pub mod calibre;
+pub mod document;
 pub mod image;
 pub mod video;
 
@@ -6,13 +9,16 @@ use std::{
     collections::HashMap,
     ffi::OsStr,
     fmt,
+    io::Read,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tauri::Manager;
 
 const OUTPUT_SUMMARY_LIMIT: usize = 4 * 1024;
+const STREAM_READ_LIMIT: usize = 1024 * 1024;
 
 pub type ConversionResult<T> = Result<T, ConversionError>;
 
@@ -44,6 +50,71 @@ pub struct ConversionOutput {
     pub status_code: i32,
     pub stdout: String,
     pub stderr: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgressUpdate {
+    pub stage: ProgressStage,
+    pub progress: Option<f32>,
+    pub message: Option<String>,
+}
+
+impl ProgressUpdate {
+    pub fn starting(message: impl Into<String>) -> Self {
+        Self {
+            stage: ProgressStage::Starting,
+            progress: Some(0.0),
+            message: Some(message.into()),
+        }
+    }
+
+    pub fn running(progress: Option<f32>, message: Option<String>) -> Self {
+        Self {
+            stage: ProgressStage::Running,
+            progress: progress.map(clamp_progress),
+            message,
+        }
+    }
+
+    pub fn finishing(message: impl Into<String>) -> Self {
+        Self {
+            stage: ProgressStage::Finishing,
+            progress: Some(1.0),
+            message: Some(message.into()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProgressStage {
+    Starting,
+    Running,
+    Finishing,
+}
+
+pub trait ProgressReporter: Send + Sync {
+    fn report(&self, update: ProgressUpdate);
+}
+
+pub struct NoopReporter;
+
+impl ProgressReporter for NoopReporter {
+    fn report(&self, _: ProgressUpdate) {}
+}
+
+pub struct FnReporter<F>(pub F)
+where
+    F: Fn(ProgressUpdate) + Send + Sync;
+
+impl<F> ProgressReporter for FnReporter<F>
+where
+    F: Fn(ProgressUpdate) + Send + Sync,
+{
+    fn report(&self, update: ProgressUpdate) {
+        (self.0)(update)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,10 +154,20 @@ impl fmt::Display for ConversionError {
             Self::UnsupportedFormat {
                 input_format,
                 output_format,
-            } => write!(
-                f,
-                "unsupported conversion: {input_format} -> {output_format}"
-            ),
+            } => {
+                let hint = unsupported_format_hint(input_format, output_format);
+                if hint.is_empty() {
+                    write!(
+                        f,
+                        "unsupported conversion: {input_format} -> {output_format}"
+                    )
+                } else {
+                    write!(
+                        f,
+                        "unsupported conversion: {input_format} -> {output_format} ({hint})"
+                    )
+                }
+            }
             Self::InputMissing { path } => {
                 write!(f, "input file does not exist: {}", path.display())
             }
@@ -145,6 +226,15 @@ impl ConverterContext {
     }
 
     pub fn from_app<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> ConversionResult<Self> {
+        // Debug 构建（`tauri dev` / `cargo run`）下，优先用源目录 `src-tauri/resources/`。
+        // 否则 Tauri 在 `target/debug/resources/` 留下的旧快照会盖住后加的新工具目录
+        // （cargo 增量编译不会感知新增的子目录），导致 ToolMissing。
+        if cfg!(debug_assertions) {
+            if let Ok(ctx) = Self::from_dev_resources() {
+                return Ok(ctx);
+            }
+        }
+
         if let Ok(resource_dir) = app.path().resource_dir() {
             let packaged_resources = resource_dir.join("resources");
             if packaged_resources.exists() {
@@ -201,6 +291,7 @@ pub trait Converter {
         &self,
         ctx: &ConverterContext,
         request: &ConversionRequest,
+        progress: &dyn ProgressReporter,
     ) -> ConversionResult<ConversionOutput>;
 }
 
@@ -223,6 +314,8 @@ impl ConverterRegistry {
         Self::new(vec![
             Box::new(video::VideoConverter),
             Box::new(image::ImageConverter),
+            Box::new(document::DocumentConverter),
+            Box::new(archive::ArchiveConverter),
         ])
     }
 
@@ -248,6 +341,7 @@ impl ConverterRegistry {
         &self,
         ctx: &ConverterContext,
         request: &ConversionRequest,
+        progress: &dyn ProgressReporter,
     ) -> ConversionResult<ConversionOutput> {
         validate_request(request)?;
 
@@ -266,15 +360,24 @@ impl ConverterRegistry {
             }
         })?;
 
-        converter.convert(ctx, request)
+        progress.report(ProgressUpdate::starting(format!(
+            "{}: {input_ext} → {output_ext}",
+            converter.id()
+        )));
+        let result = converter.convert(ctx, request, progress);
+        if result.is_ok() {
+            progress.report(ProgressUpdate::finishing("完成"));
+        }
+        result
     }
 }
 
 pub fn convert(
     ctx: &ConverterContext,
     request: &ConversionRequest,
+    progress: &dyn ProgressReporter,
 ) -> ConversionResult<ConversionOutput> {
-    ConverterRegistry::default().convert(ctx, request)
+    ConverterRegistry::default().convert(ctx, request, progress)
 }
 
 pub fn run_tool(
@@ -296,8 +399,168 @@ pub fn run_tool(
     output_to_conversion_output(executable, output, started_at.elapsed())
 }
 
+/// Spawn a tool and stream its stdout/stderr line-by-line through the provided callbacks.
+/// Lines are split on either `\n` or `\r` so carriage-return progress updates from tools
+/// like ffmpeg and 7-Zip surface as discrete events.
+pub fn run_tool_with_progress<O, E>(
+    executable: impl AsRef<Path>,
+    args: &[String],
+    working_dir: Option<&Path>,
+    on_stdout: O,
+    on_stderr: E,
+) -> ConversionResult<ConversionOutput>
+where
+    O: FnMut(&str) + Send,
+    E: FnMut(&str) + Send,
+{
+    let executable = executable.as_ref();
+    let started_at = Instant::now();
+
+    let mut command = Command::new(executable);
+    command.args(args);
+    command.stdout(Stdio::piped());
+    command.stderr(Stdio::piped());
+    if let Some(working_dir) = working_dir {
+        command.current_dir(working_dir);
+    }
+
+    let mut child = command.spawn()?;
+    let stdout = child.stdout.take().ok_or_else(|| ConversionError::Io {
+        message: "failed to capture child stdout pipe".to_string(),
+    })?;
+    let stderr = child.stderr.take().ok_or_else(|| ConversionError::Io {
+        message: "failed to capture child stderr pipe".to_string(),
+    })?;
+
+    let stdout_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let stderr_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+
+    std::thread::scope(|s| {
+        let so_buf = Arc::clone(&stdout_buf);
+        let so_handle = s.spawn(move || stream_lines(stdout, so_buf, on_stdout));
+
+        let se_buf = Arc::clone(&stderr_buf);
+        let se_handle = s.spawn(move || stream_lines(stderr, se_buf, on_stderr));
+
+        // join().is_err() ⇒ the streaming thread panicked. We swallow it on
+        // purpose: a panicking on_line callback (frontend channel dropped,
+        // bad bytes…) must NOT take down the parent Tauri process. The buffer
+        // may have ended up poisoned; we recover it via into_inner() below.
+        let _ = so_handle.join();
+        let _ = se_handle.join();
+    });
+
+    let status = child.wait()?;
+    let duration = started_at.elapsed();
+    // Mutex 中毒不该 panic：拿到底下的 Vec 用就行 —— 已经写进去的部分仍然完整。
+    let stdout_bytes = take_buffer(&stdout_buf);
+    let stderr_bytes = take_buffer(&stderr_buf);
+
+    let stdout = summarize_output(&stdout_bytes);
+    let stderr = summarize_output(&stderr_bytes);
+    let status_code = status.code();
+
+    if !status.success() {
+        return Err(ConversionError::ProcessFailed {
+            executable: executable.to_path_buf(),
+            status_code,
+            stdout,
+            stderr,
+        });
+    }
+
+    Ok(ConversionOutput {
+        output_path: PathBuf::new(),
+        duration_ms: duration.as_millis(),
+        status_code: status_code.unwrap_or_default(),
+        stdout,
+        stderr,
+    })
+}
+
+fn stream_lines<R, F>(reader: R, buffer: Arc<Mutex<Vec<u8>>>, mut on_line: F)
+where
+    R: Read,
+    F: FnMut(&str),
+{
+    let mut reader = std::io::BufReader::new(reader);
+    let mut chunk = [0u8; 256];
+    let mut pending: Vec<u8> = Vec::new();
+    let mut total_collected: usize = 0;
+
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => {
+                let segment = &chunk[..read];
+                if let Ok(mut guard) = buffer.lock() {
+                    let remaining = STREAM_READ_LIMIT.saturating_sub(total_collected);
+                    if remaining > 0 {
+                        let copy = remaining.min(segment.len());
+                        guard.extend_from_slice(&segment[..copy]);
+                        total_collected += copy;
+                    }
+                }
+
+                for &byte in segment {
+                    if byte == b'\n' || byte == b'\r' {
+                        if !pending.is_empty() {
+                            emit_line(&pending, &mut on_line);
+                            pending.clear();
+                        }
+                    } else {
+                        pending.push(byte);
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+
+    if !pending.is_empty() {
+        emit_line(&pending, &mut on_line);
+    }
+}
+
+fn emit_line<F: FnMut(&str)>(bytes: &[u8], on_line: &mut F) {
+    let text = String::from_utf8_lossy(bytes);
+    let trimmed = text.trim();
+    if !trimmed.is_empty() {
+        // 回调可能来自前端进度通道；如果它 panic（比如 Channel 已被 drop），
+        // 不能让 panic 顺着 stream 线程上升导致 Mutex 中毒、再让父 Tauri 进程
+        // 挂掉。每次调用单独裹一层 catch_unwind；AssertUnwindSafe 是必需的，
+        // 因为 `&mut F` 没有自动实现 UnwindSafe，但 emit_line 之间无共享可变
+        // 状态，捕获后继续下一行是安全的。
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            on_line(trimmed);
+        }));
+    }
+}
+
+/// 从 buffer Arc 里取出已写入的 bytes。Mutex 中毒（streaming 线程 panic 过）
+/// 时不 panic，转而走 `into_inner()` 拿到底下的 Vec —— 已落盘的部分仍可信，
+/// 只是某次写入可能被打断。
+fn take_buffer(buf: &Arc<Mutex<Vec<u8>>>) -> Vec<u8> {
+    match buf.lock() {
+        Ok(guard) => guard.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
+    }
+}
+
 pub fn normalize_extension(ext: &str) -> String {
     ext.trim().trim_start_matches('.').to_ascii_lowercase()
+}
+
+fn unsupported_format_hint(input_format: &str, output_format: &str) -> &'static str {
+    const DOCUMENT_OUTS: &[&str] = &[
+        "docx", "md", "markdown", "html", "htm", "odt", "rtf", "epub", "tex", "latex", "rst",
+        "ipynb", "org", "txt", "pptx",
+    ];
+    if input_format == "pdf" && DOCUMENT_OUTS.contains(&output_format) {
+        "Pandoc 无法读取 PDF；如需提取文字请先用外部工具(pdftotext)，或先转为图片(PDF→PNG)"
+    } else {
+        ""
+    }
 }
 
 pub fn output_format(request: &ConversionRequest) -> String {
@@ -363,6 +626,18 @@ fn summarize_output(bytes: &[u8]) -> String {
     String::from_utf8_lossy(summary).trim().to_string()
 }
 
+fn clamp_progress(value: f32) -> f32 {
+    if value.is_nan() {
+        0.0
+    } else if value < 0.0 {
+        0.0
+    } else if value > 1.0 {
+        1.0
+    } else {
+        value
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,6 +661,7 @@ mod tests {
             &self,
             _ctx: &ConverterContext,
             _request: &ConversionRequest,
+            _progress: &dyn ProgressReporter,
         ) -> ConversionResult<ConversionOutput> {
             unreachable!("never converter should not be selected")
         }
@@ -457,7 +733,7 @@ mod tests {
         };
         let ctx = ConverterContext::from_dev_resources().expect("dev resources should exist");
         let err = registry
-            .convert(&ctx, &request)
+            .convert(&ctx, &request, &NoopReporter)
             .expect_err("unknown conversion should fail");
 
         assert!(matches!(err, ConversionError::UnsupportedFormat { .. }));
@@ -473,5 +749,83 @@ mod tests {
             run_tool(ffmpeg, &["-version".to_string()], None).expect("ffmpeg -version should run");
 
         assert!(output.stdout.to_ascii_lowercase().contains("ffmpeg"));
+    }
+
+    #[test]
+    fn streaming_helper_splits_on_carriage_return_and_newline() {
+        let ctx = ConverterContext::from_dev_resources().expect("dev resources should exist");
+        let ffmpeg = ctx
+            .tool_path("ffmpeg/bin/ffmpeg.exe")
+            .expect("ffmpeg should be present in resources");
+
+        let collected = std::sync::Mutex::new(Vec::<String>::new());
+        let output = run_tool_with_progress(
+            ffmpeg,
+            &["-version".to_string()],
+            None,
+            |line| {
+                collected.lock().unwrap().push(line.to_string());
+            },
+            |_| {},
+        )
+        .expect("ffmpeg -version should stream");
+
+        assert!(output.status_code == 0);
+        let lines = collected.lock().unwrap();
+        assert!(lines.iter().any(|l| l.to_ascii_lowercase().contains("ffmpeg")));
+    }
+
+    #[test]
+    fn clamp_progress_bounds() {
+        assert_eq!(clamp_progress(-1.0), 0.0);
+        assert_eq!(clamp_progress(0.5), 0.5);
+        assert_eq!(clamp_progress(2.0), 1.0);
+        assert_eq!(clamp_progress(f32::NAN), 0.0);
+    }
+
+    /// 关键回归测试：streaming 回调内 panic（前端 Channel 被 drop、
+    /// 用户取消…）必须不能让父进程（Tauri runtime）跟着 abort。
+    /// 之前 mod.rs 里有 4 处 `expect(...)`，回调线程一 panic 就会
+    /// 让 Mutex 中毒 + 进程 abort —— 这是 PDF→DOCX 闪退的直接元凶。
+    #[test]
+    fn run_tool_with_progress_swallows_callback_panics() {
+        let ctx = ConverterContext::from_dev_resources().expect("dev resources should exist");
+        let ffmpeg = ctx
+            .tool_path("ffmpeg/bin/ffmpeg.exe")
+            .expect("ffmpeg should be present in resources");
+
+        // 一个故意 panic 的回调；如果 panic 没被 catch，整条测试进程会 abort，
+        // 测试输出就会变成 "test process abort" 而不是 "passed"。
+        let output = run_tool_with_progress(
+            ffmpeg,
+            &["-version".to_string()],
+            None,
+            |_| panic!("intentional stdout callback panic"),
+            |_| panic!("intentional stderr callback panic"),
+        )
+        .expect("即使回调 panic，命令本体仍应成功返回");
+
+        assert_eq!(output.status_code, 0);
+        // stdout/stderr 缓冲区不依赖回调，所以即便回调爆掉，原始输出仍在。
+        assert!(output.stdout.to_ascii_lowercase().contains("ffmpeg"));
+    }
+
+    /// 即便其中一个 stream 线程 panic 让 Mutex 中毒，`take_buffer` 也要拿回
+    /// 已经写入的字节，不能 panic。
+    #[test]
+    fn take_buffer_recovers_from_poisoned_mutex() {
+        let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(b"hello".to_vec()));
+
+        // 在另一线程里 panic，毒化 mutex。
+        let buf_clone = Arc::clone(&buf);
+        let _ = std::thread::spawn(move || {
+            let _guard = buf_clone.lock().unwrap();
+            panic!("毒化 mutex");
+        })
+        .join();
+
+        assert!(buf.is_poisoned(), "测试前置：mutex 应已被毒化");
+        let bytes = take_buffer(&buf);
+        assert_eq!(bytes, b"hello", "poisoned 状态下也要拿回已写入数据");
     }
 }

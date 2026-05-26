@@ -1,49 +1,87 @@
-import { useState } from "react";
-import reactLogo from "./assets/react.svg";
-import { invoke } from "@tauri-apps/api/core";
+import { useMemo, useState } from "react";
+import { AppRail } from "./components/AppRail";
+import { ConverterPanel } from "./components/ConverterPanel";
+import { PageHeader } from "./components/PageHeader";
+import { SettingsModal } from "./components/SettingsModal";
+import { ZuzuAiPanel } from "./components/ZuzuAiPanel";
+import { tools } from "./data/tools";
+import { useAgentSettings } from "./hooks/useAgentSettings";
+import type {
+  AppView,
+  ToolCategory,
+  ConvertStatus,
+  ConversionOutput,
+  SelectedFile,
+} from "./types";
 import "./App.css";
 
 function App() {
-  const [greetMsg, setGreetMsg] = useState("");
-  const [name, setName] = useState("");
+  const [view, setView] = useState<AppView>("home");
+  const [selectedTool, setSelectedTool] = useState<ToolCategory>("video");
+  const [selectedFile, setSelectedFile] = useState<SelectedFile | null>(null);
+  const [status, setStatus] = useState<ConvertStatus>("idle");
+  const [message, setMessage] = useState("拖入文件或点击拖放区选择文件。");
+  const [lastOutput, setLastOutput] = useState<ConversionOutput | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const { settings, update, reset } = useAgentSettings();
 
-  async function greet() {
-    // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-    setGreetMsg(await invoke("greet", { name }));
+  const tool = useMemo(
+    () => tools.find((item) => item.id === selectedTool) ?? tools[0],
+    [selectedTool],
+  );
+
+  function handleSelectView(nextView: AppView) {
+    setView(nextView);
+    if (nextView !== "home") {
+      setSelectedTool(nextView);
+      setSelectedFile(null);
+      setStatus("idle");
+      setMessage("拖入文件或点击拖放区选择文件。");
+      setLastOutput(null);
+    }
   }
 
   return (
-    <main className="container">
-      <h1>Welcome to Tauri + React</h1>
-
-      <div className="row">
-        <a href="https://vite.dev" target="_blank">
-          <img src="/vite.svg" className="logo vite" alt="Vite logo" />
-        </a>
-        <a href="https://tauri.app" target="_blank">
-          <img src="/tauri.svg" className="logo tauri" alt="Tauri logo" />
-        </a>
-        <a href="https://react.dev" target="_blank">
-          <img src={reactLogo} className="logo react" alt="React logo" />
-        </a>
-      </div>
-      <p>Click on the Tauri, Vite, and React logos to learn more.</p>
-
-      <form
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          greet();
+    <main className="app-shell">
+      <AppRail
+        tools={tools}
+        view={view}
+        onSelectView={handleSelectView}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
+      <section className="workspace">
+        {view === "home" ? (
+          <ZuzuAiPanel
+            settings={settings}
+            onOpenSettings={() => setSettingsOpen(true)}
+          />
+        ) : (
+          <>
+            <PageHeader />
+            <ConverterPanel
+              tool={tool}
+              selectedFile={selectedFile}
+              status={status}
+              message={message}
+              lastOutput={lastOutput}
+              onFileSelected={setSelectedFile}
+              onStatusChange={setStatus}
+              onMessageChange={setMessage}
+              onOutput={setLastOutput}
+            />
+          </>
+        )}
+      </section>
+      <SettingsModal
+        open={settingsOpen}
+        settings={settings}
+        onClose={() => setSettingsOpen(false)}
+        onSave={(next) => {
+          update(next);
+          setSettingsOpen(false);
         }}
-      >
-        <input
-          id="greet-input"
-          onChange={(e) => setName(e.currentTarget.value)}
-          placeholder="Enter a name..."
-        />
-        <button type="submit">Greet</button>
-      </form>
-      <p>{greetMsg}</p>
+        onReset={reset}
+      />
     </main>
   );
 }
