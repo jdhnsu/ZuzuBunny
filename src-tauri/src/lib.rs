@@ -5,7 +5,10 @@ pub mod system;
 
 use std::{collections::HashMap, path::PathBuf};
 
-use agent::{AgentError, AgentPlan, AgentRequest, AgentSettings};
+use agent::{
+    client::ChatMessage, AgentError, AgentPlan, AgentRequest, AgentSettings, ExecutionFailure,
+    RepairResponse,
+};
 use converter::{
     ConversionError, ConversionOutput, ConversionRequest, ConverterContext, FnReporter,
     ProgressUpdate,
@@ -55,6 +58,9 @@ fn convert_file(
 struct AgentPlanArgs {
     request: AgentRequest,
     settings: AgentSettings,
+    /// 同一会话的历史轮次（system 之外的 user/assistant 对）。可选。
+    #[serde(default)]
+    history: Vec<ChatMessage>,
 }
 
 #[tauri::command]
@@ -63,7 +69,7 @@ async fn agent_plan(
     args: AgentPlanArgs,
 ) -> Result<AgentPlan, AgentError> {
     let ctx = ConverterContext::from_app(&app).map_err(AgentError::from)?;
-    agent::plan(&ctx, &args.request, &args.settings).await
+    agent::plan_with_history(&ctx, &args.request, &args.settings, &args.history).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -85,6 +91,32 @@ fn agent_execute(
     agent::execute_plan(&ctx, &args.plan, &reporter)
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentRepairArgs {
+    request: AgentRequest,
+    failure: ExecutionFailure,
+    settings: AgentSettings,
+    #[serde(default)]
+    history: Vec<ChatMessage>,
+}
+
+#[tauri::command]
+async fn agent_repair(
+    app: tauri::AppHandle,
+    args: AgentRepairArgs,
+) -> Result<RepairResponse, AgentError> {
+    let ctx = ConverterContext::from_app(&app).map_err(AgentError::from)?;
+    agent::repair(
+        &ctx,
+        &args.request,
+        &args.failure,
+        &args.settings,
+        &args.history,
+    )
+    .await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -95,6 +127,7 @@ pub fn run() {
             convert_file,
             agent_plan,
             agent_execute,
+            agent_repair,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

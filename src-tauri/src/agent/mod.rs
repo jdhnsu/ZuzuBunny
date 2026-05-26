@@ -35,6 +35,12 @@ use crate::converter::{
 use self::client::{ChatMessage, OpenAiClient};
 use self::prober::Prober;
 
+/// 喂给 LLM 之前对 stderr/stdout 的截断上限。Calibre / soffice / ffmpeg 偶尔
+/// 会把异常吐成几十 KB 的 traceback，全部塞进 prompt 既浪费 token 又会撑爆窗口。
+/// 留尾部是因为错误信息几乎都在最后几屏。
+pub const STDERR_TAIL_LIMIT: usize = 4 * 1024;
+pub const STDOUT_TAIL_LIMIT: usize = 1 * 1024;
+
 /// 前端发起 `agent_plan` 调用时的入参。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -160,6 +166,45 @@ where
     })
 }
 
+/// 上一轮执行失败的结构化现场。前端在调用 `agent_repair` 时把它带回来，
+/// LLM 会基于它判断「能不能在白名单内改一改参数 / 换一个工具」。
+///
+/// 字段全部由前端拼装：
+/// - `tool` / `args` / `attempted_output_path` 取自失败的 `AgentPlan`；
+/// - `exit_code` / `stdout_tail` / `stderr_tail` 取自 `AgentError::Conversion` 包的 `ProcessFailed`；
+/// - `error_kind` 是 `AgentError` 的 tag（`conversion` / `unsafeArg` / ...）或 `ConversionError` 的 tag。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionFailure {
+    pub tool: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub exit_code: Option<i32>,
+    #[serde(default)]
+    pub stdout_tail: String,
+    #[serde(default)]
+    pub stderr_tail: String,
+    #[serde(default)]
+    pub attempted_output_path: String,
+    #[serde(default)]
+    pub error_kind: String,
+}
+
+/// LLM 对失败现场的修复响应。
+///
+/// - `explanation` 必填：给用户看的中文说明（哪里出了问题、建议方向）。
+/// - `repaired_plan` 可选：能给出安全修复就给一个完整 plan；
+///   给不出就只回 explanation，**不要硬塞**——避免连续踩同一个坑。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepairResponse {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub explanation: String,
+    #[serde(default, alias = "repaired_plan", alias = "plan")]
+    pub repaired_plan: Option<AgentPlan>,
+}
+
 /// 全部 Agent 流程中的错误。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "detail", rename_all = "camelCase")]
@@ -231,11 +276,22 @@ pub fn tool_relative_path(tool: &str) -> Option<&'static str> {
     }
 }
 
-/// 计划阶段：探针 + Prompt + LLM 调用。
+/// 计划阶段：探针 + Prompt + LLM 调用。无历史轮次。
 pub async fn plan(
     ctx: &ConverterContext,
     request: &AgentRequest,
     settings: &AgentSettings,
+) -> AgentResult<AgentPlan> {
+    plan_with_history(ctx, request, settings, &[]).await
+}
+
+/// 计划阶段（多轮版）：与 [`plan`] 相同，额外把 `history` 中的轮次插在 system 与本轮 user 之间。
+/// 前端在同一会话里发起 follow-up 需求时用这条。
+pub async fn plan_with_history(
+    ctx: &ConverterContext,
+    request: &AgentRequest,
+    settings: &AgentSettings,
+    history: &[ChatMessage],
 ) -> AgentResult<AgentPlan> {
     let probe = Prober::new(ctx)
         .probe(request)
@@ -249,11 +305,13 @@ pub async fn plan(
     let client = OpenAiClient::new(&settings.base_url, &settings.api_key, &settings.model)
         .with_temperature(settings.temperature);
 
+    let mut messages = Vec::with_capacity(history.len() + 2);
+    messages.push(ChatMessage::system(system_prompt));
+    messages.extend(history.iter().cloned());
+    messages.push(ChatMessage::user(user_prompt));
+
     let raw = client
-        .chat_json(vec![
-            ChatMessage::system(system_prompt),
-            ChatMessage::user(user_prompt),
-        ])
+        .chat_json(messages)
         .await
         .map_err(|err| AgentError::Llm {
             message: err.to_string(),
@@ -265,6 +323,78 @@ pub async fn plan(
     })?;
 
     Ok(plan)
+}
+
+/// 修复阶段：拿着失败现场再问 LLM 一次，要求它要么解释为什么修不了、要么给出新的 plan。
+///
+/// 关键约束：
+/// - 只发一次 LLM 请求（不分两段），让 LLM 在同一个 JSON 里同时返回 explanation + 可选 repairedPlan；
+/// - 若 LLM 给了 plan，这里就**预先**跑一次 [`validate_args`] / 工具白名单校验，
+///   把明显越权的 plan 直接挡掉；调用方再用 `execute_plan` 跑时会再过一次同样的校验，
+///   形成纵深防御（defense in depth）。
+pub async fn repair(
+    ctx: &ConverterContext,
+    request: &AgentRequest,
+    failure: &ExecutionFailure,
+    settings: &AgentSettings,
+    history: &[ChatMessage],
+) -> AgentResult<RepairResponse> {
+    let probe = Prober::new(ctx)
+        .probe(request)
+        .map_err(|err| AgentError::Probe {
+            message: err.to_string(),
+        })?;
+
+    let system_prompt = prompt::build_repair_system_prompt(&probe);
+    let user_prompt = prompt::build_repair_user_prompt(request, failure, &probe);
+
+    let client = OpenAiClient::new(&settings.base_url, &settings.api_key, &settings.model)
+        .with_temperature(settings.temperature);
+
+    let mut messages = Vec::with_capacity(history.len() + 2);
+    messages.push(ChatMessage::system(system_prompt));
+    messages.extend(history.iter().cloned());
+    messages.push(ChatMessage::user(user_prompt));
+
+    let raw = client
+        .chat_json(messages)
+        .await
+        .map_err(|err| AgentError::Llm {
+            message: err.to_string(),
+        })?;
+
+    let response: RepairResponse =
+        serde_json::from_str(&raw).map_err(|err| AgentError::PlanParse {
+            message: err.to_string(),
+            raw: raw.clone(),
+        })?;
+
+    if let Some(plan) = &response.repaired_plan {
+        validate_args(&plan.executable_args)?;
+        if tool_relative_path(&plan.selected_tool).is_none() {
+            return Err(AgentError::UnsupportedTool {
+                tool: plan.selected_tool.clone(),
+            });
+        }
+    }
+
+    Ok(response)
+}
+
+/// 取一段文本的尾部 N 字节。LLM 上下文里只关心错误尾巴，前面动辄几屏的初始化噪音可以丢。
+/// 不在 char boundary 上截会让 `String::from_utf8` 报错，所以向后找到合法边界再截。
+pub fn tail_text(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_string();
+    }
+    let mut start = text.len().saturating_sub(limit);
+    while start < text.len() && !text.is_char_boundary(start) {
+        start += 1;
+    }
+    let mut out = String::with_capacity(limit + 32);
+    out.push_str("…[已截断前面的内容]\n");
+    out.push_str(&text[start..]);
+    out
 }
 
 /// 执行阶段：白名单校验 → 解析工具路径 → 流式调度。
@@ -302,20 +432,83 @@ pub fn execute_plan(
     Ok(output)
 }
 
-/// 解析输出路径。优先使用 LLM 显式给出的 `outputPath`；否则退化为扫描
-/// `executable_args` 的最后一个看起来像「带扩展名的路径」的位置参数。
+/// 解析输出路径。
+///
+/// LLM 给的 `outputPath` 经常和工具真实落盘的位置对不上 —— 最典型的就是 soffice：
+/// 它**永远**把输出写到 `<--outdir>/<input_basename>.<--convert-to>`，跟 LLM
+/// 自己猜的输出名无关。直接信任 `outputPath` 会让前端"打开所在文件夹"报
+/// path doesn't exist。
+///
+/// 策略：按优先级收集候选 →  先返回**确实存在的**那个 → 都不存在时回退到
+/// LLM 偏好的第一候选（保留旧行为）。
 fn resolve_output_path(plan: &AgentPlan) -> PathBuf {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+
     let trimmed = plan.output_path.trim();
     if !trimmed.is_empty() {
-        return PathBuf::from(trimmed);
+        candidates.push(PathBuf::from(trimmed));
     }
 
-    plan.executable_args
+    if is_soffice_tool(&plan.selected_tool) {
+        if let Some(derived) = derive_soffice_output(&plan.executable_args) {
+            candidates.push(derived);
+        }
+    }
+
+    if let Some(scanned) = plan
+        .executable_args
         .iter()
         .rev()
         .find(|arg| looks_like_output_path(arg))
-        .map(PathBuf::from)
-        .unwrap_or_default()
+    {
+        candidates.push(PathBuf::from(scanned));
+    }
+
+    for candidate in &candidates {
+        if candidate.exists() {
+            return candidate.clone();
+        }
+    }
+    candidates.into_iter().next().unwrap_or_default()
+}
+
+fn is_soffice_tool(tool: &str) -> bool {
+    let lower = tool.to_ascii_lowercase();
+    lower == "soffice" || lower == "libreoffice"
+}
+
+/// soffice 的输出落盘规则是 `<--outdir>/<input_stem>.<target_ext>`，
+/// 其中 `target_ext` 是 `--convert-to` 的第一段（`pdf:writer_pdf_Export` → `pdf`）。
+fn derive_soffice_output(args: &[String]) -> Option<PathBuf> {
+    let outdir = extract_flag_value(args, "--outdir")?;
+    let convert_to = extract_flag_value(args, "--convert-to")?;
+    let target_ext = convert_to.split(':').next()?.trim();
+    if target_ext.is_empty() {
+        return None;
+    }
+    let input = args
+        .iter()
+        .rev()
+        .find(|arg| looks_like_output_path(arg))?;
+    let stem = PathBuf::from(input).file_stem()?.to_string_lossy().to_string();
+    let mut out = PathBuf::from(outdir);
+    out.push(format!("{stem}.{target_ext}"));
+    Some(out)
+}
+
+/// 取出 `--flag VALUE` 或 `--flag=VALUE` 形式的值。
+fn extract_flag_value(args: &[String], flag: &str) -> Option<String> {
+    let prefix = format!("{flag}=");
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == flag {
+            return iter.next().cloned();
+        }
+        if let Some(stripped) = arg.strip_prefix(&prefix) {
+            return Some(stripped.to_string());
+        }
+    }
+    None
 }
 
 fn looks_like_output_path(arg: &str) -> bool {
@@ -451,6 +644,124 @@ mod tests {
         assert_eq!(resolve_output_path(&plan), PathBuf::new());
     }
 
+    fn make_soffice_plan(args: &[&str], output_path: &str) -> AgentPlan {
+        AgentPlan {
+            selected_tool: "soffice".to_string(),
+            executable_args: args.iter().map(|s| s.to_string()).collect(),
+            hardware_acceleration: HardwareAccelerationDecision::default(),
+            risk_assessment: RiskAssessment::default(),
+            explanation: String::new(),
+            output_path: output_path.to_string(),
+        }
+    }
+
+    #[test]
+    fn derive_soffice_output_handles_space_form() {
+        let args: Vec<String> = vec![
+            "--headless".into(),
+            "--convert-to".into(),
+            "pdf".into(),
+            "--outdir".into(),
+            "C:/out".into(),
+            "C:/in/foo.docx".into(),
+        ];
+        let derived = derive_soffice_output(&args).unwrap();
+        assert_eq!(derived, PathBuf::from("C:/out").join("foo.pdf"));
+    }
+
+    #[test]
+    fn derive_soffice_output_handles_equals_form() {
+        let args: Vec<String> = vec![
+            "--headless".into(),
+            "--convert-to=pdf".into(),
+            "--outdir=C:/out".into(),
+            "C:/in/foo.docx".into(),
+        ];
+        let derived = derive_soffice_output(&args).unwrap();
+        assert_eq!(derived, PathBuf::from("C:/out").join("foo.pdf"));
+    }
+
+    #[test]
+    fn derive_soffice_output_strips_convert_to_filter() {
+        let args: Vec<String> = vec![
+            "--headless".into(),
+            "--convert-to".into(),
+            "pdf:writer_pdf_Export".into(),
+            "--outdir".into(),
+            "C:/out".into(),
+            "C:/in/foo.docx".into(),
+        ];
+        let derived = derive_soffice_output(&args).unwrap();
+        assert_eq!(derived, PathBuf::from("C:/out").join("foo.pdf"));
+    }
+
+    #[test]
+    fn derive_soffice_output_returns_none_when_outdir_missing() {
+        let args: Vec<String> = vec![
+            "--headless".into(),
+            "--convert-to".into(),
+            "pdf".into(),
+            "C:/in/foo.docx".into(),
+        ];
+        assert!(derive_soffice_output(&args).is_none());
+    }
+
+    #[test]
+    fn resolve_output_prefers_existing_file_over_llm_guess() {
+        // LLM 给的路径不存在，soffice 推导出来的也不存在，最终回退到 LLM 偏好。
+        let plan = make_soffice_plan(
+            &[
+                "--headless",
+                "--convert-to",
+                "pdf",
+                "--outdir",
+                "C:/this/path/never/exists/out",
+                "C:/this/path/never/exists/in/foo.docx",
+            ],
+            "C:/llm/guessed/output.pdf",
+        );
+        assert_eq!(
+            resolve_output_path(&plan),
+            PathBuf::from("C:/llm/guessed/output.pdf"),
+        );
+    }
+
+    #[test]
+    fn resolve_output_uses_real_soffice_path_when_it_exists() {
+        // 用一个**确实存在的**真实文件（当前 Cargo.toml）做 outdir+input 的合成，
+        // 来证明 candidate 中存在的那个会被优先选中。
+        let tmp = std::env::temp_dir();
+        let stem = "zuzu_test_soffice_output";
+        let real_path = tmp.join(format!("{stem}.pdf"));
+        std::fs::write(&real_path, b"dummy").expect("create real file");
+
+        let outdir_str = tmp.to_string_lossy().to_string();
+        let input_str = tmp.join(format!("{stem}.docx")).to_string_lossy().to_string();
+
+        let plan = make_soffice_plan(
+            &[
+                "--headless",
+                "--convert-to",
+                "pdf",
+                "--outdir",
+                &outdir_str,
+                &input_str,
+            ],
+            "C:/llm/guessed/wrong.pdf",
+        );
+        assert_eq!(resolve_output_path(&plan), real_path);
+
+        let _ = std::fs::remove_file(&real_path);
+    }
+
+    #[test]
+    fn extract_flag_value_handles_both_forms() {
+        let args: Vec<String> = vec!["--outdir".into(), "C:/a".into(), "--convert-to=pdf".into()];
+        assert_eq!(extract_flag_value(&args, "--outdir"), Some("C:/a".into()));
+        assert_eq!(extract_flag_value(&args, "--convert-to"), Some("pdf".into()));
+        assert_eq!(extract_flag_value(&args, "--missing"), None);
+    }
+
     #[test]
     fn plan_accepts_missing_optional_fields() {
         let raw = r#"{
@@ -460,5 +771,69 @@ mod tests {
         let plan: AgentPlan = serde_json::from_str(raw).expect("missing fields should default");
         assert_eq!(plan.risk_assessment.level, "low");
         assert!(plan.explanation.is_empty());
+    }
+
+    #[test]
+    fn tail_text_keeps_short_unchanged() {
+        let s = "short";
+        assert_eq!(tail_text(s, 100), "short");
+    }
+
+    #[test]
+    fn tail_text_returns_suffix_when_too_long() {
+        let s = "a".repeat(8_000);
+        let out = tail_text(&s, 1_000);
+        assert!(out.contains("已截断"));
+        assert!(out.ends_with(&"a".repeat(1_000)));
+    }
+
+    #[test]
+    fn tail_text_respects_char_boundary() {
+        // 「中」是 3 字节。如果 limit 落在中间字节，要向后调整到合法边界，不能 panic。
+        let s = "前缀".to_string() + &"中".repeat(2_000);
+        let _out = tail_text(&s, 1_001);
+    }
+
+    #[test]
+    fn execution_failure_round_trips() {
+        let f = ExecutionFailure {
+            tool: "soffice".to_string(),
+            args: vec!["--headless".to_string()],
+            exit_code: Some(81),
+            stdout_tail: "out".to_string(),
+            stderr_tail: "err".to_string(),
+            attempted_output_path: "C:/out/a.docx".to_string(),
+            error_kind: "processFailed".to_string(),
+        };
+        let json = serde_json::to_string(&f).unwrap();
+        // 字段应以 camelCase 落盘。
+        assert!(json.contains("stderrTail"));
+        assert!(json.contains("attemptedOutputPath"));
+        assert!(json.contains("errorKind"));
+        let back: ExecutionFailure = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.tool, "soffice");
+        assert_eq!(back.exit_code, Some(81));
+    }
+
+    #[test]
+    fn repair_response_accepts_missing_plan() {
+        let raw = r#"{"explanation": "无法修复，建议改用 ebook-convert。"}"#;
+        let parsed: RepairResponse = serde_json::from_str(raw).unwrap();
+        assert!(!parsed.explanation.is_empty());
+        assert!(parsed.repaired_plan.is_none());
+    }
+
+    #[test]
+    fn repair_response_accepts_snake_case_plan_alias() {
+        let raw = r#"{
+            "explanation": "改一下",
+            "repaired_plan": {
+                "selectedTool": "ffmpeg",
+                "executableArgs": ["-y", "-i", "in.mp4", "out.mp4"]
+            }
+        }"#;
+        let parsed: RepairResponse = serde_json::from_str(raw).unwrap();
+        assert!(parsed.repaired_plan.is_some());
+        assert_eq!(parsed.repaired_plan.unwrap().selected_tool, "ffmpeg");
     }
 }

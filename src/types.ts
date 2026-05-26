@@ -64,24 +64,102 @@ export type AgentPlan = {
     reason: string;
   };
   explanation: string;
+  /** 后端有这个字段，前端"打开所在文件夹"会用到。 */
+  outputPath: string;
 };
 
-export type AiMessageStatus = "pending" | "planned" | "running" | "success" | "error";
+/** 后端 ExecutionFailure 的对应类型。前端在调用 agent_repair 时构造它。 */
+export type ExecutionFailure = {
+  tool: string;
+  args: string[];
+  exitCode: number | null;
+  stdoutTail: string;
+  stderrTail: string;
+  attemptedOutputPath: string;
+  errorKind: string;
+};
 
-export type AiMessage =
-  | {
-      id: string;
-      role: "user";
-      text: string;
-      attachments: AgentAttachment[];
-      targetFormat: string | null;
-    }
-  | {
-      id: string;
-      role: "assistant";
-      text: string;
-      plan: AgentPlan | null;
-      status: AiMessageStatus;
-      error: string | null;
-      executionOutput: ConversionOutput | null;
-    };
+/** 后端 RepairResponse 的对应类型。 */
+export type RepairResponse = {
+  explanation: string;
+  repairedPlan: AgentPlan | null;
+};
+
+/** 与后端 ChatMessage（client.rs）字面对齐。Role 小写。 */
+export type AgentChatMessage = {
+  role: "system" | "user" | "assistant";
+  content: string;
+};
+
+/** 在原 AgentRequest 之外，前端发起 plan/repair 时还会带原始诉求。 */
+export type AgentRequestPayload = {
+  goal: string;
+  attachments: string[];
+  targetFormat: string | null;
+};
+
+/**
+ * 单条消息。一个会话由若干条 Message 组成，按 `kind` × `role` 决定渲染形态：
+ * - kind=plan: 用户的初始请求 / 助手返回的 plan
+ * - kind=execution: 某个 plan 被实际运行后的结果（进度 / 输出 / 失败现场）
+ * - kind=repair: 用户在失败后点"修复"触发的请求 / 助手返回的修复响应
+ */
+export type MessageKind = "plan" | "execution" | "repair";
+export type MessageRole = "user" | "assistant";
+
+export type AiMessageStatus =
+  | "pending" // 等 LLM 回复
+  | "planned" // 已拿到 plan，未运行
+  | "running" // 正在执行
+  | "success" // 执行成功
+  | "error" // 执行失败 / 规划失败
+  | "explained"; // repair 只给了 explanation，没给 repairedPlan
+
+export type Message = {
+  id: string;
+  kind: MessageKind;
+  role: MessageRole;
+  text: string;
+
+  // kind = plan (user)
+  attachments?: AgentAttachment[];
+  targetFormat?: string | null;
+
+  // kind = plan | repair (assistant): the AgentPlan to run
+  plan?: AgentPlan | null;
+  // kind = repair (assistant): 修复说明
+  explanation?: string;
+
+  // 进度/状态：plan(assistant) | execution | repair(assistant)
+  status?: AiMessageStatus;
+  error?: string | null;
+
+  // kind = execution: 指向 plan/repair 的 assistant 消息
+  refMessageId?: string;
+  executionOutput?: ConversionOutput | null;
+  failureContext?: ExecutionFailure | null;
+};
+
+/**
+ * 一个会话：相同（规范化后的）输入文件集合 + 目标格式 共用一段对话历史。
+ * 同一文件丢回来时直接复用之前的 plan/repair 上下文，让 LLM 知道之前发生过什么。
+ */
+export type Session = {
+  /** 由 `computeSessionSignature` 算出的稳定键。 */
+  signature: string;
+  /** 创建时间（ms）。 */
+  createdAt: number;
+  /** 最近一次活跃时间，用作 LRU 淘汰键。 */
+  lastUsedAt: number;
+  /** 该会话最初触发时用户选中的文件（用于在 UI 上显示会话名）。 */
+  label: string;
+  /** 触发本会话的原始诉求与文件清单——后续 repair 时还要复用它做探针。 */
+  request: AgentRequestPayload;
+  /** 全量消息流。 */
+  messages: Message[];
+};
+
+/** 单会话最多保留 K 个"轮次"。一轮 = 一组 user/assistant。超出后从最旧开始砍。 */
+export const SESSION_TURN_LIMIT = 12;
+/** 最多保留 N 个会话；超出走 LRU 淘汰 lastUsedAt 最旧的。 */
+export const SESSION_COUNT_LIMIT = 50;

@@ -11,7 +11,9 @@ type IconName =
   | "copy"
   | "send"
   | "attach"
-  | "close";
+  | "close"
+  | "plus"
+  | "terminal";
 
 const paths: Record<IconName, string> = {
   video:
@@ -42,6 +44,10 @@ const paths: Record<IconName, string> = {
     "M9 14.5 14.5 9a3 3 0 0 1 4.2 4.2l-7 7a4.5 4.2 0 0 1-6.4-6.4l8-8a6 6 0 0 1 8.5 8.5L13 22",
   close:
     "M6 6l12 12M18 6 6 18",
+  plus:
+    "M12 5v14M5 12h14",
+  terminal:
+    "M5 7.5 9 12l-4 4.5M14.5 16.5H19",
 };
 
 type IconProps = {
