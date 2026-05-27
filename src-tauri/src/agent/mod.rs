@@ -252,28 +252,40 @@ const FORBIDDEN_TOKENS: &[&str] = &[
 ];
 
 /// 当前支持的核心工具。`selected_tool` 必须落在此集合内。
-pub const ALLOWED_TOOLS: &[&str] =
-    &["ffmpeg", "magick", "pandoc", "ebook-convert", "soffice", "7z"];
+///
+/// 插件工具由运行时根据 PluginManager 动态追加。
+const CORE_TOOLS: &[&str] = &["ffmpeg", "magick", "7z"];
+const PLUGIN_TOOLS: &[&str] = &["pandoc", "ebook-convert", "soffice"];
+
+/// 构建当前可用的工具白名单：核心工具 + 已安装的插件工具。
+pub fn build_allowed_tools(available_plugins: &[&str]) -> Vec<String> {
+    let mut tools: Vec<String> = CORE_TOOLS.iter().map(|s| s.to_string()).collect();
+    for p in PLUGIN_TOOLS {
+        if available_plugins.contains(p) {
+            tools.push(p.to_string());
+        }
+    }
+    tools
+}
 
 /// 把工具名映射到 `resources/` 下的相对路径。
+/// 注意：插件工具的路径需要由 ConverterContext.tool_path_or_plugin() 解析，
+/// 核心工具仍走旧路径。
 pub fn tool_relative_path(tool: &str) -> Option<&'static str> {
     match tool {
         "ffmpeg" => Some("ffmpeg/bin/ffmpeg.exe"),
-        "magick" => Some("imagemagick/magick.exe"),
+        "magick" => Some("ImageMagick/magick.exe"),
         "pandoc" => Some("pandoc/pandoc.exe"),
-        "ebook-convert" | "calibre" => {
-            // Calibre Portable 的固定布局是 Calibre/Calibre/...，
-            // 第一层是 Portable 容器目录，第二层是 Calibre 安装目录。
-            Some("Calibre/Calibre/ebook-convert.exe")
-        }
-        "soffice" | "libreoffice" => {
-            // 必须用 soffice.com（控制台版本），soffice.exe 在 Windows 上
-            // 会脱离调用方的控制台导致 child.wait() 立刻返回但实际转换还没开始。
-            Some("LibreOfficePortable/App/libreoffice/program/soffice.com")
-        }
+        "ebook-convert" | "calibre" => Some("Calibre/Calibre/ebook-convert.exe"),
+        "soffice" | "libreoffice" => Some("LibreOfficePortable/App/libreoffice/program/soffice.com"),
         "7z" => Some("7zip/7z.exe"),
         _ => None,
     }
+}
+
+/// 判断一个工具是否为插件（需要通过 tool_path_or_plugin 查找）。
+pub fn is_plugin_tool(tool: &str) -> bool {
+    PLUGIN_TOOLS.contains(&tool)
 }
 
 /// 计划阶段：探针 + Prompt + LLM 调用。无历史轮次。
@@ -281,8 +293,9 @@ pub async fn plan(
     ctx: &ConverterContext,
     request: &AgentRequest,
     settings: &AgentSettings,
+    allowed_tools: &[String],
 ) -> AgentResult<AgentPlan> {
-    plan_with_history(ctx, request, settings, &[]).await
+    plan_with_history(ctx, request, settings, &[], allowed_tools).await
 }
 
 /// 计划阶段（多轮版）：与 [`plan`] 相同，额外把 `history` 中的轮次插在 system 与本轮 user 之间。
@@ -292,6 +305,7 @@ pub async fn plan_with_history(
     request: &AgentRequest,
     settings: &AgentSettings,
     history: &[ChatMessage],
+    allowed_tools: &[String],
 ) -> AgentResult<AgentPlan> {
     let probe = Prober::new(ctx)
         .probe(request)
@@ -299,8 +313,8 @@ pub async fn plan_with_history(
             message: err.to_string(),
         })?;
 
-    let system_prompt = prompt::build_system_prompt(&probe);
-    let user_prompt = prompt::build_user_prompt(request, &probe);
+    let system_prompt = prompt::build_system_prompt(&probe, allowed_tools);
+    let user_prompt = prompt::build_user_prompt(request, &probe, allowed_tools);
 
     let client = OpenAiClient::new(&settings.base_url, &settings.api_key, &settings.model)
         .with_temperature(settings.temperature);
@@ -338,6 +352,7 @@ pub async fn repair(
     failure: &ExecutionFailure,
     settings: &AgentSettings,
     history: &[ChatMessage],
+    allowed_tools: &[String],
 ) -> AgentResult<RepairResponse> {
     let probe = Prober::new(ctx)
         .probe(request)
@@ -345,8 +360,8 @@ pub async fn repair(
             message: err.to_string(),
         })?;
 
-    let system_prompt = prompt::build_repair_system_prompt(&probe);
-    let user_prompt = prompt::build_repair_user_prompt(request, failure, &probe);
+    let system_prompt = prompt::build_repair_system_prompt(&probe, allowed_tools);
+    let user_prompt = prompt::build_repair_user_prompt(request, failure, &probe, allowed_tools);
 
     let client = OpenAiClient::new(&settings.base_url, &settings.api_key, &settings.model)
         .with_temperature(settings.temperature);
@@ -372,6 +387,12 @@ pub async fn repair(
     if let Some(plan) = &response.repaired_plan {
         validate_args(&plan.executable_args)?;
         if tool_relative_path(&plan.selected_tool).is_none() {
+            return Err(AgentError::UnsupportedTool {
+                tool: plan.selected_tool.clone(),
+            });
+        }
+        // also check it's in the current allowed list
+        if !allowed_tools.iter().any(|t| t == &plan.selected_tool) {
             return Err(AgentError::UnsupportedTool {
                 tool: plan.selected_tool.clone(),
             });
@@ -409,7 +430,8 @@ pub fn execute_plan(
             tool: plan.selected_tool.clone(),
         }
     })?;
-    let executable = ctx.tool_path(tool_rel)?;
+    // 使用 tool_path_or_plugin：核心工具走 resources/，插件走 plugins_root
+    let executable = ctx.tool_path_or_plugin(tool_rel)?;
 
     progress.report(ProgressUpdate::starting(format!(
         "{}: 执行 Agent 生成的命令",

@@ -66,7 +66,7 @@ pub fn convert_with_calibre(
     request: &ConversionRequest,
     progress: &dyn ProgressReporter,
 ) -> ConversionResult<ConversionOutput> {
-    let ebook_convert = ctx.tool_path(CALIBRE_TOOL_RELATIVE_PATH)?;
+    let ebook_convert = ctx.tool_path_or_plugin(CALIBRE_TOOL_RELATIVE_PATH)?;
 
     let output_dir = request.output_path.parent().ok_or_else(|| {
         ConversionError::OutputDirectoryUnavailable {

@@ -41,19 +41,23 @@ function App() {
     }
   }
 
+  function openSettingsAi() {
+    setSettingsOpen(true);
+  }
+
   return (
     <main className="app-shell">
       <AppRail
         tools={tools}
         view={view}
         onSelectView={handleSelectView}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={openSettingsAi}
       />
       <section className="workspace">
         {view === "home" ? (
           <ZuzuAiPanel
             settings={settings}
-            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSettings={openSettingsAi}
           />
         ) : (
           <>

@@ -5,6 +5,8 @@ export type ToolItem = {
   title: string;
   formats: string[];
   description: string;
+  /** 该工具类别依赖的插件工具名（可选）。未列出则表示核心资源已捆绑。 */
+  pluginTools?: string[];
 };
 
 export type ConvertStatus = "idle" | "ready" | "converting" | "success" | "error";
@@ -77,6 +79,21 @@ export type ExecutionFailure = {
   stderrTail: string;
   attemptedOutputPath: string;
   errorKind: string;
+};
+
+// ── 插件管理类型 ──
+
+export type PluginStatus = "notInstalled" | "installed" | "upgrading" | "corrupted";
+
+export type PluginInfo = {
+  tool: string;
+  status: PluginStatus;
+  version?: string;
+};
+
+export type ZipProgress = {
+  progress: number;
+  message: string;
 };
 
 /** 后端 RepairResponse 的对应类型。 */

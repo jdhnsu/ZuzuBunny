@@ -28,9 +28,11 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": "nsis",
     "resources": [
-      "resources"
+      "resources/7zip",
+      "resources/ffmpeg",
+      "resources/ImageMagick"
     ],
     "icon": [
       "icons/32x32.png",

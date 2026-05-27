@@ -1709,6 +1709,62 @@ button {
   color: var(--text);
 }
 
+/* ── 设置标签页 ── */
+
+.settings-tabs {
+  display: flex;
+  gap: 4px;
+  margin-left: 24px;
+  flex: 1;
+}
+
+.settings-tab {
+  padding: 5px 14px;
+  font-size: 13px;
+  font-weight: 550;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  border: none;
+  transition: background 0.15s, color 0.15s;
+}
+
+.settings-tab:hover {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.settings-tab.active {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+/* ── 插件卡片标签 ── */
+
+.plugin-card-tag {
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  margin-left: auto;
+}
+
+.plugin-card-tag.core,
+.plugin-card-tag.installed {
+  color: var(--success);
+  background: var(--success-soft);
+}
+
+.plugin-card-tag.corrupted {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.plugin-card-tag.notInstalled {
+  color: var(--muted);
+  background: var(--line);
+}
+
 .modal-close .icon {
   width: 16px;
   height: 16px;
@@ -1989,3 +2045,166 @@ button {
   font-size: 12px;
   color: var(--muted);
 }
+
+/* ── 插件管理模态框 ── */
+
+.plugin-section {
+  margin-bottom: 24px;
+}
+
+.plugin-section-title {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0 0 8px;
+  color: var(--text);
+}
+
+.plugin-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.plugin-card {
+  background: var(--surface-card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  transition: border-color 0.2s;
+}
+
+.plugin-card:hover {
+  border-color: var(--accent-soft);
+}
+
+.plugin-card.core {
+  background: var(--surface-tint);
+}
+
+.plugin-card-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.plugin-card-name {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.plugin-card-badge {
+  font-size: 11px;
+  color: var(--success);
+  background: var(--success-soft);
+  padding: 1px 8px;
+  border-radius: 10px;
+  margin-left: auto;
+}
+
+.plugin-card-status {
+  font-size: 12px;
+  margin-left: auto;
+}
+
+.plugin-card-status.installed {
+  color: var(--success);
+}
+
+.plugin-card-status.corrupted {
+  color: var(--danger);
+}
+
+.plugin-card-status.notInstalled {
+  color: var(--muted);
+}
+
+.plugin-card-body {
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.5;
+  margin-bottom: 10px;
+}
+
+.plugin-card-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.plugin-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.plugin-dot.installed,
+.plugin-dot.core {
+  background: var(--success);
+}
+
+.plugin-dot.upgrading {
+  background: var(--running);
+}
+
+.plugin-dot.corrupted {
+  background: var(--danger);
+}
+
+.plugin-dot.notInstalled {
+  background: var(--muted);
+}
+
+.plugin-drop-zone {
+  border: 1px dashed var(--line);
+  border-radius: 6px;
+  padding: 10px;
+  text-align: center;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.plugin-drop-hint {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.plugin-progress-mini {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.plugin-progress-track {
+  height: 6px;
+  background: var(--line);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.plugin-progress-fill {
+  height: 100%;
+  background: var(--success);
+  border-radius: 3px;
+  transition: width 0.3s ease;
+}
+
+.plugin-progress-text {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.plugin-error {
+  margin-top: 12px;
+  padding: 10px 12px;
+  background: var(--danger-soft);
+  color: var(--danger-strong);
+  border-radius: var(--radius);
+  font-size: 13px;
+}
+

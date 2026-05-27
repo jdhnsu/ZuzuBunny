@@ -185,7 +185,7 @@ fn convert_with_pandoc(
     input_ext: &str,
     output_ext: &str,
 ) -> ConversionResult<ConversionOutput> {
-    let pandoc = ctx.tool_path("pandoc/pandoc.exe")?;
+    let pandoc = ctx.tool_path_or_plugin("pandoc/pandoc.exe")?;
 
     let mut args: Vec<String> = Vec::new();
     if let Some(from) = pandoc_input_format(input_ext) {
@@ -236,7 +236,7 @@ fn convert_with_libreoffice(
     // 还没开始 —— 而我们靠 child.wait() + outdir 里有没有产物来判断成败，结果就是
     // 转换永远「失败」。soffice.com 是同步的，stdout/stderr/exit code 都会按预期返回。
     let soffice =
-        ctx.tool_path("LibreOfficePortable/App/libreoffice/program/soffice.com")?;
+        ctx.tool_path_or_plugin("LibreOfficePortable/App/libreoffice/program/soffice.com")?;
 
     let output_dir = request.output_path.parent().ok_or_else(|| {
         ConversionError::OutputDirectoryUnavailable {

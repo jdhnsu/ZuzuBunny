@@ -1,9 +1,10 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 pub mod agent;
 pub mod converter;
+pub mod manager;
 pub mod system;
 
-use std::{collections::HashMap, path::PathBuf};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use agent::{
     client::ChatMessage, AgentError, AgentPlan, AgentRequest, AgentSettings, ExecutionFailure,
@@ -13,8 +14,9 @@ use converter::{
     ConversionError, ConversionOutput, ConversionRequest, ConverterContext, FnReporter,
     ProgressUpdate,
 };
+use manager::{InstallError, PluginInfo, PluginManager};
 use serde::Deserialize;
-use tauri::ipc::Channel;
+use tauri::{ipc::Channel, Manager, State};
 
 #[tauri::command]
 fn greet(name: &str) -> String {
@@ -36,8 +38,10 @@ fn convert_file(
     app: tauri::AppHandle,
     args: ConvertFileArgs,
     on_progress: Channel<ProgressUpdate>,
+    plugin_manager: State<'_, Arc<PluginManager>>,
 ) -> Result<ConversionOutput, ConversionError> {
-    let ctx = ConverterContext::from_app(&app)?;
+    let ctx = ConverterContext::from_app(&app)?
+        .with_plugins(plugin_manager.plugins_root().to_path_buf());
     let reporter = FnReporter(move |update: ProgressUpdate| {
         let _ = on_progress.send(update);
     });
@@ -67,9 +71,19 @@ struct AgentPlanArgs {
 async fn agent_plan(
     app: tauri::AppHandle,
     args: AgentPlanArgs,
+    plugin_manager: State<'_, Arc<PluginManager>>,
 ) -> Result<AgentPlan, AgentError> {
-    let ctx = ConverterContext::from_app(&app).map_err(AgentError::from)?;
-    agent::plan_with_history(&ctx, &args.request, &args.settings, &args.history).await
+    let ctx = ConverterContext::from_app(&app).map_err(AgentError::from)?
+        .with_plugins(plugin_manager.plugins_root().to_path_buf());
+    let available_plugins: Vec<String> = plugin_manager
+        .all_statuses()
+        .into_iter()
+        .filter(|p| p.is_installed())
+        .map(|p| p.tool)
+        .collect();
+    let plugin_refs: Vec<&str> = available_plugins.iter().map(String::as_str).collect();
+    let allowed_tools = agent::build_allowed_tools(&plugin_refs);
+    agent::plan_with_history(&ctx, &args.request, &args.settings, &args.history, &allowed_tools).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -83,8 +97,10 @@ fn agent_execute(
     app: tauri::AppHandle,
     args: AgentExecuteArgs,
     on_progress: Channel<ProgressUpdate>,
+    plugin_manager: State<'_, Arc<PluginManager>>,
 ) -> Result<ConversionOutput, AgentError> {
-    let ctx = ConverterContext::from_app(&app).map_err(AgentError::from)?;
+    let ctx = ConverterContext::from_app(&app).map_err(AgentError::from)?
+        .with_plugins(plugin_manager.plugins_root().to_path_buf());
     let reporter = FnReporter(move |update: ProgressUpdate| {
         let _ = on_progress.send(update);
     });
@@ -105,16 +121,67 @@ struct AgentRepairArgs {
 async fn agent_repair(
     app: tauri::AppHandle,
     args: AgentRepairArgs,
+    plugin_manager: State<'_, Arc<PluginManager>>,
 ) -> Result<RepairResponse, AgentError> {
-    let ctx = ConverterContext::from_app(&app).map_err(AgentError::from)?;
+    let ctx = ConverterContext::from_app(&app).map_err(AgentError::from)?
+        .with_plugins(plugin_manager.plugins_root().to_path_buf());
+    let available_plugins: Vec<String> = plugin_manager
+        .all_statuses()
+        .into_iter()
+        .filter(|p| p.is_installed())
+        .map(|p| p.tool)
+        .collect();
+    let plugin_refs: Vec<&str> = available_plugins.iter().map(String::as_str).collect();
+    let allowed_tools = agent::build_allowed_tools(&plugin_refs);
     agent::repair(
         &ctx,
         &args.request,
         &args.failure,
         &args.settings,
         &args.history,
+        &allowed_tools,
     )
     .await
+}
+
+// ── 插件管理命令 ──
+
+/// 获取所有插件及其状态。
+#[tauri::command]
+fn get_plugins(plugin_manager: State<'_, Arc<PluginManager>>) -> Vec<PluginInfo> {
+    plugin_manager.all_statuses()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InstallPluginArgs {
+    zip_path: String,
+}
+
+/// 通过 ZIP 文件安装一个插件。
+#[tauri::command]
+fn install_plugin(
+    app: tauri::AppHandle,
+    args: InstallPluginArgs,
+    plugin_manager: State<'_, Arc<PluginManager>>,
+) -> Result<String, InstallError> {
+    let zip_path = PathBuf::from(&args.zip_path);
+    plugin_manager.install_zip(&zip_path, &app)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UninstallPluginArgs {
+    tool: String,
+}
+
+/// 卸载一个插件。
+#[tauri::command]
+fn uninstall_plugin(
+    args: UninstallPluginArgs,
+    plugin_manager: State<'_, Arc<PluginManager>>,
+) -> Result<(), InstallError> {
+    plugin_manager.uninstall(&args.tool)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -122,12 +189,30 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            // 初始化插件管理器
+            // Dev 模式用 src-tauri/plugins/，方便拷文件调试；release 用 %APPDATA%
+            let plugins_root = if cfg!(debug_assertions) {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins")
+            } else {
+                dirs::data_dir()
+                    .unwrap_or_else(|| PathBuf::from("."))
+                    .join("zuzubunny")
+                    .join("plugins")
+            };
+            let plugin_manager = Arc::new(PluginManager::init(plugins_root));
+            app.manage(plugin_manager);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             greet,
             convert_file,
             agent_plan,
             agent_execute,
             agent_repair,
+            get_plugins,
+            install_plugin,
+            uninstall_plugin,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

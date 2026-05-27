@@ -209,6 +209,7 @@ impl From<std::io::Error> for ConversionError {
 #[derive(Debug, Clone)]
 pub struct ConverterContext {
     resources_root: PathBuf,
+    plugins_root: Option<PathBuf>,
 }
 
 impl ConverterContext {
@@ -222,6 +223,7 @@ impl ConverterContext {
 
         Ok(Self {
             resources_root: root.canonicalize()?,
+            plugins_root: None,
         })
     }
 
@@ -275,6 +277,59 @@ impl ConverterContext {
         if !canonical.starts_with(&self.resources_root) {
             return Err(ConversionError::PathEscape {
                 root: self.resources_root.clone(),
+                attempted: canonical,
+            });
+        }
+
+        Ok(canonical)
+    }
+
+    /// 为此上下文注入插件根路径。之后 [`tool_path_or_plugin`] 会先查核心资源，
+    /// 再查插件目录。
+    pub fn with_plugins(mut self, plugins_root: PathBuf) -> Self {
+        self.plugins_root = Some(plugins_root);
+        self
+    }
+
+    /// 先尝试在核心资源里找，然后尝试在插件目录里找。
+    ///
+    /// 两份来源都需要通过路径逃逸检查（不能跳到对应根目录外面）。
+    pub fn tool_path_or_plugin(
+        &self,
+        relative_path: impl AsRef<Path>,
+    ) -> ConversionResult<PathBuf> {
+        let relative_path = relative_path.as_ref();
+
+        // 1) 先查核心资源
+        match self.tool_path(relative_path) {
+            Ok(path) => return Ok(path),
+            Err(ConversionError::ToolMissing { .. }) => { /* 继续查插件 */ }
+            Err(other) => return Err(other),
+        }
+
+        // 2) 查插件目录
+        let plugins_root = self.plugins_root.as_ref().ok_or_else(|| {
+            ConversionError::ToolMissing {
+                path: relative_path.to_path_buf(),
+            }
+        })?;
+
+        if relative_path.is_absolute() {
+            return Err(ConversionError::PathEscape {
+                root: plugins_root.clone(),
+                attempted: relative_path.to_path_buf(),
+            });
+        }
+
+        let candidate = plugins_root.join(relative_path);
+        if !candidate.exists() {
+            return Err(ConversionError::ToolMissing { path: candidate });
+        }
+
+        let canonical = candidate.canonicalize()?;
+        if !canonical.starts_with(plugins_root) {
+            return Err(ConversionError::PathEscape {
+                root: plugins_root.clone(),
                 attempted: canonical,
             });
         }

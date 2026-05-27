@@ -5,11 +5,14 @@
 
 use serde_json::json;
 
-use super::{prober::ProbeReport, AgentRequest, ExecutionFailure, ALLOWED_TOOLS};
+use super::{prober::ProbeReport, AgentRequest, ExecutionFailure};
 
 /// 顶部 system prompt 头。语气固定为中文，方便用户在 UI 里看 `explanation` 字段。
-const SYSTEM_HEADER: &str = r#"你是 ZuzuBunny 的转换规划器。你只输出一个 JSON 对象，禁止任何解释性文字或 Markdown 围栏。
-当前可用核心工具：ffmpeg、magick、pandoc、ebook-convert、soffice、7z。你必须从中选 ONE 个填入 selectedTool。
+fn system_header(allowed_tools: &[String]) -> String {
+    let tools_list = allowed_tools.join("、");
+    format!(
+        r#"你是 ZuzuBunny 的转换规划器。你只输出一个 JSON 对象，禁止任何解释性文字或 Markdown 围栏。
+当前可用工具：{tools_list}。你必须从中选 ONE 个填入 selectedTool。
 工具选择指引（按优先级从高到低，命中即选）：
 - 视频转码 → ffmpeg
 - 图片/PDF 栅格化（PDF↔PNG/JPG）→ magick
@@ -29,9 +32,11 @@ soffice 的标准调用方式（注意没有等号、用空格分隔）：
   例：--headless --norestore --nologo --convert-to pdf --outdir C:/out C:/in/report.docx
   soffice 不接受 -o 形式的输出文件名，它会用 <输入basename>.<目标扩展> 写到 outdir。outputPath 仍要填最终文件的绝对路径。
 所有字段名都必须使用 camelCase：selectedTool / executableArgs / hardwareAcceleration / riskAssessment / explanation / outputPath。不要使用 snake_case。
-你不能输出包含 shell 元字符（| & ; > < ` $( ${}）的参数；这些会被后端拒绝。
+你不能输出包含 shell 元字符（| & ; > < ` $( ${{}}）的参数；这些会被后端拒绝。
 executableArgs 是一个数组，不包含可执行文件本身，仅包含传给该工具的参数（含输入输出路径）。
-outputPath 必须是最终生成文件的绝对路径，与 executableArgs 中作为输出的那个路径保持完全一致；前端会用它「打开所在文件夹」。"#;
+outputPath 必须是最终生成文件的绝对路径，与 executableArgs 中作为输出的那个路径保持完全一致；前端会用它「打开所在文件夹」。"#
+    )
+}
 
 /// 返回 JSON 的 schema 范例，作为 prompt 的一部分（few-shot 思路）。
 /// 所有字段名一律使用 camelCase，匹配后端反序列化的命名策略。
@@ -61,21 +66,21 @@ fn schema_example() -> String {
 }
 
 /// 组装 system prompt。把硬件能力、允许的工具白名单、JSON schema 一起注入。
-pub fn build_system_prompt(probe: &ProbeReport) -> String {
+pub fn build_system_prompt(probe: &ProbeReport, allowed_tools: &[String]) -> String {
     let hardware_json = serde_json::to_string_pretty(&probe.hardware)
         .unwrap_or_else(|_| "{}".to_string());
 
     format!(
         "{header}\n\n允许的工具白名单：{tools}\n\n当前机器的硬件能力：\n{hardware}\n\n你必须输出的 JSON 结构示例：\n{schema}",
-        header = SYSTEM_HEADER,
-        tools = ALLOWED_TOOLS.join(", "),
+        header = system_header(allowed_tools),
+        tools = allowed_tools.join(", "),
         hardware = hardware_json,
         schema = schema_example(),
     )
 }
 
 /// 组装 user prompt：用户原话 + 输入文件元数据 + 目标格式。
-pub fn build_user_prompt(request: &AgentRequest, probe: &ProbeReport) -> String {
+pub fn build_user_prompt(request: &AgentRequest, probe: &ProbeReport, _allowed_tools: &[String]) -> String {
     let attachments_json = serde_json::to_string_pretty(&probe.inputs)
         .unwrap_or_else(|_| "[]".to_string());
     let target = request
@@ -114,15 +119,15 @@ const REPAIR_SYSTEM_HEADER: &str = r#"你是 ZuzuBunny 的转换计划修复器�
 - 不要硬塞 repairedPlan 去搪塞——连续踩同一个坑会让用户更愤怒。"#;
 
 /// 组装修复模式的 system prompt：复用原工具路由规则 + 修复响应 schema。
-pub fn build_repair_system_prompt(probe: &ProbeReport) -> String {
+pub fn build_repair_system_prompt(probe: &ProbeReport, allowed_tools: &[String]) -> String {
     let hardware_json = serde_json::to_string_pretty(&probe.hardware)
         .unwrap_or_else(|_| "{}".to_string());
 
     format!(
         "{repair_header}\n\n---\n以下是原 system 中关于工具选择 / 调用方式的硬规则，**修复 plan 时同样适用**：\n\n{base_header}\n\n允许的工具白名单：{tools}\n\n当前机器的硬件能力：\n{hardware}\n\n你必须输出的 JSON 结构示例：\n{schema}",
         repair_header = REPAIR_SYSTEM_HEADER,
-        base_header = SYSTEM_HEADER,
-        tools = ALLOWED_TOOLS.join(", "),
+        base_header = system_header(allowed_tools),
+        tools = allowed_tools.join(", "),
         hardware = hardware_json,
         schema = repair_schema_example(),
     )
@@ -152,6 +157,7 @@ pub fn build_repair_user_prompt(
     request: &AgentRequest,
     failure: &ExecutionFailure,
     probe: &ProbeReport,
+    _allowed_tools: &[String],
 ) -> String {
     let attachments_json = serde_json::to_string_pretty(&probe.inputs)
         .unwrap_or_else(|_| "[]".to_string());
@@ -191,21 +197,24 @@ mod tests {
 
     #[test]
     fn system_prompt_mentions_all_tools() {
-        let prompt = build_system_prompt(&empty_probe());
-        for tool in ALLOWED_TOOLS {
-            assert!(prompt.contains(tool), "system prompt 应当列出 {tool}");
+        let tools: Vec<String> = ["ffmpeg", "magick", "7z", "pandoc", "ebook-convert", "soffice"]
+            .iter().map(|s| s.to_string()).collect();
+        let prompt = build_system_prompt(&empty_probe(), &tools);
+        for tool in &tools {
+            assert!(prompt.contains(tool.as_str()), "system prompt 应当列出 {tool}");
         }
     }
 
     #[test]
     fn user_prompt_includes_goal_and_target() {
+        let tools: Vec<String> = ["ffmpeg"].iter().map(|s| s.to_string()).collect();
         let req = AgentRequest {
             goal: "把视频压到 25MB 以内".to_string(),
             attachments: vec![],
             target_format: Some("mp4".to_string()),
             output_dir: None,
         };
-        let prompt = build_user_prompt(&req, &empty_probe());
+        let prompt = build_user_prompt(&req, &empty_probe(), &tools);
         assert!(prompt.contains("25MB"));
         assert!(prompt.contains("mp4"));
     }
@@ -228,6 +237,7 @@ mod tests {
 
     #[test]
     fn repair_user_prompt_includes_failure_tails() {
+        let tools: Vec<String> = ["ffmpeg"].iter().map(|s| s.to_string()).collect();
         let req = AgentRequest {
             goal: "把这份 pdf 转成 docx".to_string(),
             attachments: vec![],
@@ -243,7 +253,7 @@ mod tests {
             attempted_output_path: "C:/out/in.docx".to_string(),
             error_kind: "processFailed".to_string(),
         };
-        let prompt = build_repair_user_prompt(&req, &failure, &empty_probe());
+        let prompt = build_repair_user_prompt(&req, &failure, &empty_probe(), &tools);
         assert!(prompt.contains("soffice"));
         assert!(prompt.contains("could not be loaded"));
         assert!(prompt.contains("docx"));
@@ -251,9 +261,11 @@ mod tests {
 
     #[test]
     fn repair_system_prompt_lists_tools_and_repair_header() {
-        let prompt = build_repair_system_prompt(&empty_probe());
-        for tool in ALLOWED_TOOLS {
-            assert!(prompt.contains(tool), "repair system prompt 应当列出 {tool}");
+        let tools: Vec<String> = ["ffmpeg", "magick", "7z", "pandoc", "ebook-convert", "soffice"]
+            .iter().map(|s| s.to_string()).collect();
+        let prompt = build_repair_system_prompt(&empty_probe(), &tools);
+        for tool in &tools {
+            assert!(prompt.contains(tool.as_str()), "repair system prompt 应当列出 {tool}");
         }
         assert!(prompt.contains("repairedPlan"));
         assert!(prompt.contains("explanation"));

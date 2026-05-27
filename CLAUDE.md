@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project overview
 
-ZuzuBunny is a Tauri 2 + React 19 + TypeScript desktop app that converts media files (video, image, document, archive) by shelling out to bundled CLI tools — FFmpeg, ImageMagick, Pandoc, 7-Zip. The tools ship inside [src-tauri/resources/](src-tauri/resources/) and are invoked from Rust via a sandboxed `ConverterContext`. The frontend is Chinese-language and currently Windows-only (tool paths are hardcoded to `.exe`). File/folder pickers use `tauri-plugin-dialog`; revealing the output in Explorer uses `tauri-plugin-opener`.
+ZuzuBunny is a Tauri 2 + React 19 + TypeScript desktop app that converts media files (video, image, document, archive) by shelling out to bundled CLI tools — FFmpeg, ImageMagick, and 7-Zip as core (always bundled). Pandoc, Calibre, and LibreOffice are **plugins** installed dynamically via ZIP import into `%APPDATA%/zuzubunny/plugins/`. The tools are invoked from Rust via a sandboxed `ConverterContext`. The frontend is Chinese-language and currently Windows-only (tool paths are hardcoded to `.exe`). File/folder pickers use `tauri-plugin-dialog`; revealing the output in Explorer uses `tauri-plugin-opener`.
 
 Package manager is **pnpm** (see [pnpm-lock.yaml](pnpm-lock.yaml)) — do not use npm/yarn.
 

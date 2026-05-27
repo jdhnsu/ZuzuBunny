@@ -36,7 +36,8 @@ export const tools: ToolItem[] = [
       "PPT",
       "ODP",
     ],
-    description: "处理各种文档格式。",
+    description: "处理各种文档格式（需安装插件）。",
+    pluginTools: ["pandoc", "calibre", "libreoffice"],
   },
   {
     id: "archive",
