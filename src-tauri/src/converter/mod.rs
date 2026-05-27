@@ -1,5 +1,4 @@
 pub mod archive;
-pub mod calibre;
 pub mod document;
 pub mod image;
 pub mod video;

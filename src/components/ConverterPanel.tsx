@@ -11,6 +11,13 @@ import type {
   ToolItem,
 } from "../types";
 
+type LogEntry = {
+  id: string;
+  elapsed: number;
+  message: string;
+  stage: ProgressUpdate["stage"];
+};
+
 type ConverterPanelProps = {
   tool: ToolItem;
   selectedFile: SelectedFile | null;
@@ -40,6 +47,7 @@ export function ConverterPanel({
   const [inputFormat, setInputFormat] = useState("auto");
   const [outputDir, setOutputDir] = useState<string | null>(null);
   const [progress, setProgress] = useState<ProgressUpdate | null>(null);
+  const [logBuffer, setLogBuffer] = useState<LogEntry[]>([]);
 
   const outputPath = useMemo(
     () => (selectedFile ? buildOutputPath(selectedFile.path, selectedFormat, outputDir) : ""),
@@ -118,10 +126,22 @@ export function ConverterPanel({
     onMessageChange("正在转换");
     onOutput(null);
     setProgress({ stage: "starting", progress: 0, message: "准备中" });
+    setLogBuffer([]);
 
+    const startTime = Date.now();
     const channel = new Channel<ProgressUpdate>();
     channel.onmessage = (update) => {
       setProgress(update);
+      setLogBuffer((prev) => {
+        const entry: LogEntry = {
+          id: crypto.randomUUID(),
+          elapsed: Date.now() - startTime,
+          message: update.message ?? (update.stage === "starting" ? "初始化" : update.stage === "finishing" ? "收尾" : "处理中"),
+          stage: update.stage,
+        };
+        const next = [...prev, entry];
+        return next.length > 24 ? next.slice(-24) : next;
+      });
     };
 
     try {
@@ -212,6 +232,7 @@ export function ConverterPanel({
         progress={progress}
         sourceFormat={selectedFile ? fileExtension(selectedFile.name) : null}
         targetFormat={selectedFormat}
+        logs={logBuffer}
         onReveal={handleReveal}
       />
     </>
@@ -347,6 +368,7 @@ function StatusPanel({
   progress,
   sourceFormat,
   targetFormat,
+  logs,
   onReveal,
 }: {
   tool: ToolItem;
@@ -356,15 +378,17 @@ function StatusPanel({
   progress: ProgressUpdate | null;
   sourceFormat: string | null;
   targetFormat: string;
+  logs: LogEntry[];
   onReveal: () => void;
 }) {
   if (status === "converting" && progress) {
     return (
-      <section className="status-panel progress-panel" aria-label="转换进度">
-        <ProgressCard
+      <section className="status-panel pipeline-panel" aria-label="转换进度">
+        <ProgressPipeline
           progress={progress}
           sourceFormat={sourceFormat}
           targetFormat={targetFormat}
+          logs={logs}
         />
       </section>
     );
@@ -407,92 +431,75 @@ function StatusPanel({
   );
 }
 
-function ProgressCard({
+function ProgressPipeline({
   progress,
   sourceFormat,
   targetFormat,
+  logs,
 }: {
   progress: ProgressUpdate;
   sourceFormat: string | null;
   targetFormat: string;
+  logs: LogEntry[];
 }) {
-  const percent = progress.progress !== null ? Math.round(progress.progress * 100) : null;
-  const determinate = percent !== null;
-  const activity = progress.message ?? (progress.stage === "finishing" ? "收尾中" : "处理中");
-  const fromLabel = sourceFormat ? sourceFormat.toUpperCase() : "—";
-  const toLabel = targetFormat.toUpperCase();
+  const percent = progress.progress !== null ? Math.round(progress.progress * 100) : -1;
+  const determinate = percent >= 0;
+  const stageLabel = { starting: "Preparing", running: "Processing", finishing: "Finalizing" }[progress.stage];
+  const taskTitle = sourceFormat && targetFormat
+    ? `${sourceFormat.toUpperCase()} → ${targetFormat.toUpperCase()}`
+    : "Conversion";
 
   return (
-    <article className="progress-card">
-      <header className="progress-card-head">
-        <div className="progress-card-title">
-          <span className="progress-spinner" aria-hidden />
-          <div>
-            <h3>正在转换</h3>
-            <p>
-              <span className="progress-format">{fromLabel}</span>
-              <span className="progress-arrow" aria-hidden>
-                →
-              </span>
-              <span className="progress-format">{toLabel}</span>
-            </p>
+    <article className="pipeline-card">
+      <header className="pipeline-head">
+        <div className="pipeline-meta">
+          <h4 className="pipeline-task">{taskTitle}</h4>
+          <span className="pipeline-stage">
+            <span className="pipeline-stage-dot" />
+            {stageLabel}
+          </span>
+        </div>
+        {determinate && (
+          <div className="pipeline-percent" aria-live="polite">
+            <span className="pipeline-percent-value">{percent}</span>
+            <span className="pipeline-percent-suffix">%</span>
           </div>
-        </div>
-        <div className="progress-card-percent" aria-live="polite">
-          {determinate ? (
-            <>
-              <span className="progress-percent-value">{percent}</span>
-              <small>%</small>
-            </>
-          ) : (
-            <span className="progress-percent-indeterminate">运行中</span>
-          )}
-        </div>
+        )}
+        {!determinate && (
+          <span className="pipeline-indeterminate">Running</span>
+        )}
       </header>
-      <div
-        className="progress-bar-shell"
-        role="progressbar"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={determinate ? percent ?? undefined : undefined}
-      >
+      <div className="pipeline-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={determinate ? percent : undefined}>
         <div
-          className={determinate ? "progress-fill" : "progress-fill progress-fill-indeterminate"}
-          style={determinate ? { width: `${percent}%` } : undefined}
+          className={determinate ? "pipeline-fill" : "pipeline-fill pipeline-fill-indeterminate"}
+          style={determinate ? { width: `${Math.max(2, percent)}%` } : undefined}
         />
       </div>
-      <footer className="progress-card-foot">
-        <span className="progress-activity" title={activity}>
-          {activity}
-        </span>
-        <ProgressStages stage={progress.stage} />
-      </footer>
+      <PipelineLogs logs={logs} />
     </article>
   );
 }
 
-function ProgressStages({ stage }: { stage: ProgressUpdate["stage"] }) {
-  const stages: { id: ProgressUpdate["stage"]; label: string }[] = [
-    { id: "starting", label: "准备" },
-    { id: "running", label: "处理" },
-    { id: "finishing", label: "完成" },
-  ];
-  const activeIndex = stages.findIndex((s) => s.id === stage);
+function PipelineLogs({ logs }: { logs: LogEntry[] }) {
+  const visible = logs.slice(-10);
 
   return (
-    <ol className="progress-stages" aria-label="阶段">
-      {stages.map((s, i) => {
-        const state =
-          i < activeIndex ? "done" : i === activeIndex ? "active" : "pending";
-        return (
-          <li key={s.id} className={`progress-stage progress-stage-${state}`}>
-            <span className="progress-stage-dot" aria-hidden />
-            <span className="progress-stage-label">{s.label}</span>
-          </li>
-        );
-      })}
-    </ol>
+    <div className="pipeline-logs" aria-label="操作日志">
+      {visible.map((entry) => (
+        <div key={entry.id} className="pipeline-log-entry">
+          <span className="pipeline-log-time">{formatLogTime(entry.elapsed)}</span>
+          <span className="pipeline-log-msg">{entry.message}</span>
+        </div>
+      ))}
+    </div>
   );
+}
+
+function formatLogTime(ms: number): string {
+  const s = Math.floor(ms / 1000);
+  const m = Math.floor(s / 60);
+  const sec = s % 60;
+  return `${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
 }
 
 function getTauriFilePath(file: File | null): string | null {

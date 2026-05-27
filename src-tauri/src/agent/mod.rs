@@ -12,8 +12,9 @@
 pub mod client;
 pub mod prompt;
 pub mod prober;
+pub mod runner;
 
-use std::{path::PathBuf, time::Instant};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -27,13 +28,11 @@ where
     Ok(opt.unwrap_or_default())
 }
 
-use crate::converter::{
-    run_tool_with_progress, ConversionError, ConversionOutput, ConverterContext,
-    ProgressReporter, ProgressUpdate,
-};
+use crate::converter::{ConversionError, ConversionOutput, ConverterContext, ProgressReporter};
 
 use self::client::{ChatMessage, OpenAiClient};
 use self::prober::Prober;
+use self::runner::RunnerRegistry;
 
 /// 喂给 LLM 之前对 stderr/stdout 的截断上限。Calibre / soffice / ffmpeg 偶尔
 /// 会把异常吐成几十 KB 的 traceback，全部塞进 prompt 既浪费 token 又会撑爆窗口。
@@ -268,21 +267,6 @@ pub fn build_allowed_tools(available_plugins: &[&str]) -> Vec<String> {
     tools
 }
 
-/// 把工具名映射到 `resources/` 下的相对路径。
-/// 注意：插件工具的路径需要由 ConverterContext.tool_path_or_plugin() 解析，
-/// 核心工具仍走旧路径。
-pub fn tool_relative_path(tool: &str) -> Option<&'static str> {
-    match tool {
-        "ffmpeg" => Some("ffmpeg/bin/ffmpeg.exe"),
-        "magick" => Some("ImageMagick/magick.exe"),
-        "pandoc" => Some("pandoc/pandoc.exe"),
-        "ebook-convert" | "calibre" => Some("Calibre/Calibre/ebook-convert.exe"),
-        "soffice" | "libreoffice" => Some("LibreOfficePortable/App/libreoffice/program/soffice.com"),
-        "7z" => Some("7zip/7z.exe"),
-        _ => None,
-    }
-}
-
 /// 判断一个工具是否为插件（需要通过 tool_path_or_plugin 查找）。
 pub fn is_plugin_tool(tool: &str) -> bool {
     PLUGIN_TOOLS.contains(&tool)
@@ -386,7 +370,7 @@ pub async fn repair(
 
     if let Some(plan) = &response.repaired_plan {
         validate_args(&plan.executable_args)?;
-        if tool_relative_path(&plan.selected_tool).is_none() {
+        if !RunnerRegistry::default().supports_tool(&plan.selected_tool) {
             return Err(AgentError::UnsupportedTool {
                 tool: plan.selected_tool.clone(),
             });
@@ -425,33 +409,7 @@ pub fn execute_plan(
     progress: &dyn ProgressReporter,
 ) -> AgentResult<ConversionOutput> {
     validate_args(&plan.executable_args)?;
-    let tool_rel = tool_relative_path(&plan.selected_tool).ok_or_else(|| {
-        AgentError::UnsupportedTool {
-            tool: plan.selected_tool.clone(),
-        }
-    })?;
-    // 使用 tool_path_or_plugin：核心工具走 resources/，插件走 plugins_root
-    let executable = ctx.tool_path_or_plugin(tool_rel)?;
-
-    progress.report(ProgressUpdate::starting(format!(
-        "{}: 执行 Agent 生成的命令",
-        plan.selected_tool
-    )));
-
-    let started = Instant::now();
-    let mut output = run_tool_with_progress(
-        &executable,
-        &plan.executable_args,
-        None,
-        |_| {},
-        |line| {
-            progress.report(ProgressUpdate::running(None, Some(line.to_string())));
-        },
-    )?;
-    output.duration_ms = started.elapsed().as_millis();
-    output.output_path = resolve_output_path(plan);
-    progress.report(ProgressUpdate::finishing("完成"));
-    Ok(output)
+    RunnerRegistry::default().dispatch(ctx, plan, progress)
 }
 
 /// 解析输出路径。
@@ -591,8 +549,10 @@ mod tests {
 
     #[test]
     fn unknown_tool_is_rejected() {
-        assert!(tool_relative_path("rm").is_none());
-        assert!(tool_relative_path("ffmpeg").is_some());
+        let registry = RunnerRegistry::default();
+        assert!(!registry.supports_tool("rm"));
+        assert!(registry.supports_tool("ffmpeg"));
+        assert!(registry.supports_tool("7z"));
     }
 
     #[test]

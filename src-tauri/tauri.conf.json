@@ -30,7 +30,6 @@
     "active": true,
     "targets": "nsis",
     "resources": [
-      "resources/7zip",
       "resources/ffmpeg",
       "resources/ImageMagick"
     ],
