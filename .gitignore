@@ -42,3 +42,14 @@ Desktop.ini
 .parcel-cache/
 .vite/
 coverage/
+vite-dev.*.log
+
+# Backup files
+*.bak
+
+# Bundled binary tools (keep directory structure via .gitkeep)
+src-tauri/resources/**
+!src-tauri/resources/**/.gitkeep
+src-tauri/plugins/**
+!src-tauri/plugins/**/.gitkeep
+!src-tauri/plugins/plugins.json
