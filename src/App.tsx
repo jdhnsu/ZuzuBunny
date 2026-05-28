@@ -1,4 +1,6 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { AppRail } from "./components/AppRail";
 import { ConverterPanel } from "./components/ConverterPanel";
 import { PageHeader } from "./components/PageHeader";
@@ -15,6 +17,12 @@ import type {
 } from "./types";
 import "./App.css";
 
+const THEME_KEY = "zuzubunny:theme";
+
+function saveTheme(theme: "light" | "dark") {
+  try { localStorage.setItem(THEME_KEY, theme); } catch { /* noop */ }
+}
+
 function App() {
   const [view, setView] = useState<AppView>("home");
   const [selectedTool, setSelectedTool] = useState<ToolCategory>("video");
@@ -23,7 +31,39 @@ function App() {
   const [message, setMessage] = useState("拖入文件或点击拖放区选择文件。");
   const [lastOutput, setLastOutput] = useState<ConversionOutput | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [theme, setTheme] = useState<"light" | "dark">("light");
   const { settings, update, reset } = useAgentSettings();
+
+  useEffect(() => {
+    invoke<string>("get_initial_theme").then((t) => {
+      if (t === "dark" || t === "light") {
+        setTheme(t);
+        saveTheme(t);
+      }
+    }).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    listen<string>("theme-changed", (event) => {
+      const t = event.payload as "light" | "dark";
+      setTheme(t);
+      saveTheme(t);
+    }).then((fn) => { unlisten = fn; });
+    return () => { unlisten?.(); };
+  }, []);
+
+  function toggleTheme() {
+    setTheme((prev) => {
+      const next = prev === "light" ? "dark" : "light";
+      saveTheme(next);
+      return next;
+    });
+  }
 
   const tool = useMemo(
     () => tools.find((item) => item.id === selectedTool) ?? tools[0],
@@ -79,6 +119,8 @@ function App() {
       <SettingsModal
         open={settingsOpen}
         settings={settings}
+        theme={theme}
+        onToggleTheme={toggleTheme}
         onClose={() => setSettingsOpen(false)}
         onSave={(next) => {
           update(next);

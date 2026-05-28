@@ -5,7 +5,7 @@
   "identifier": "com.asus.zuzubunny",
   "build": {
     "beforeDevCommand": "pnpm dev",
-    "devUrl": "http://127.0.0.1:5173",
+    "devUrl": "http://127.0.0.1:15173",
     "beforeBuildCommand": "pnpm build",
     "frontendDist": "../dist"
   },
@@ -15,7 +15,8 @@
         "title": "zuzubunny",
         "width": 800,
         "height": 600,
-        "transparent": true,
+        "transparent": false,
+        "backgroundColor": "#0f1219",
         "windowEffects": {
           "effects": ["mica"],
           "state": "active"

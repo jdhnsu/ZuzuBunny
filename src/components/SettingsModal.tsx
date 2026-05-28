@@ -9,6 +9,8 @@ type SettingsModalProps = {
   open: boolean;
   initialTab?: "ai" | "plugins";
   settings: AgentSettings;
+  theme?: "light" | "dark";
+  onToggleTheme?: () => void;
   onClose: () => void;
   onSave: (settings: AgentSettings) => void;
   onReset: () => void;
@@ -36,6 +38,8 @@ export function SettingsModal({
   open,
   initialTab = "ai",
   settings,
+  theme = "light",
+  onToggleTheme,
   onClose,
   onSave,
   onReset,
@@ -110,6 +114,20 @@ export function SettingsModal({
         <div className="modal-body">
           {tab === "ai" ? (
             <>
+              {onToggleTheme ? (
+                <div className="theme-toggle" onClick={onToggleTheme}>
+                  <span className="theme-toggle-label">
+                    <Icon name="spark" />
+                    深色模式
+                  </span>
+                  <span
+                    className={theme === "dark" ? "theme-toggle-switch on" : "theme-toggle-switch"}
+                    role="switch"
+                    aria-checked={theme === "dark"}
+                    aria-label="切换深色模式"
+                  />
+                </div>
+              ) : null}
               <section className="modal-section">
                 <h3>AI 模型</h3>
             <p className="modal-section-hint">

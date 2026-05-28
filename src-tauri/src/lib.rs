@@ -16,7 +16,15 @@ use converter::{
 };
 use manager::{InstallError, PluginInfo, PluginManager};
 use serde::Deserialize;
-use tauri::{ipc::Channel, Manager, State};
+use tauri::{ipc::Channel, Emitter, Manager, State};
+
+#[tauri::command]
+fn get_initial_theme(window: tauri::Window) -> String {
+    match window.theme().unwrap_or(tauri::Theme::Light) {
+        tauri::Theme::Dark => "dark".into(),
+        _ => "light".into(),
+    }
+}
 
 #[tauri::command]
 fn greet(name: &str) -> String {
@@ -190,8 +198,6 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            // 初始化插件管理器
-            // Dev 模式用 src-tauri/plugins/，方便拷文件调试；release 用 %APPDATA%
             let plugins_root = if cfg!(debug_assertions) {
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins")
             } else {
@@ -202,9 +208,25 @@ pub fn run() {
             };
             let plugin_manager = Arc::new(PluginManager::init(plugins_root));
             app.manage(plugin_manager);
+
+            let handle = app.handle().clone();
+            if let Some(window) = app.get_webview_window("main") {
+                window.on_window_event(move |event| {
+                    if let tauri::WindowEvent::ThemeChanged(theme) = event {
+                        let theme_str = match theme {
+                            tauri::Theme::Dark => "dark",
+                            tauri::Theme::Light => "light",
+                            _ => "light",
+                        };
+                        let _ = handle.emit("theme-changed", theme_str);
+                    }
+                });
+            }
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            get_initial_theme,
             greet,
             convert_file,
             agent_plan,
