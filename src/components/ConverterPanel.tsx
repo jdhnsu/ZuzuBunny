@@ -5,10 +5,15 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Icon } from "./Icon";
 import type {
   ConversionOutput,
+  ConvertMode,
   ConvertStatus,
   ProgressUpdate,
   SelectedFile,
   ToolItem,
+  BatchProgress,
+  BatchItemResult,
+  PreviewBatchResult,
+  BatchConvertTask,
 } from "../types";
 
 type LogEntry = {
@@ -43,11 +48,20 @@ export function ConverterPanel({
   onMessageChange,
   onOutput,
 }: ConverterPanelProps) {
+  const [convertMode, setConvertMode] = useState<ConvertMode>("single");
   const [selectedFormat, setSelectedFormat] = useState(tool.formats[0]);
   const [inputFormat, setInputFormat] = useState("auto");
   const [outputDir, setOutputDir] = useState<string | null>(null);
   const [progress, setProgress] = useState<ProgressUpdate | null>(null);
   const [logBuffer, setLogBuffer] = useState<LogEntry[]>([]);
+
+  const [batchDir, setBatchDir] = useState<string | null>(null);
+  const [sourceFormat, setSourceFormat] = useState(tool.formats[0]);
+  const [previewResult, setPreviewResult] = useState<PreviewBatchResult | null>(null);
+  const [showConfirmModal, setShowConfirmModal] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<BatchProgress | null>(null);
+  const [batchResults, setBatchResults] = useState<BatchItemResult[] | null>(null);
+  const [batchOutDir, setBatchOutDir] = useState<string | null>(null);
 
   const outputPath = useMemo(
     () => (selectedFile ? buildOutputPath(selectedFile.path, selectedFormat, outputDir) : ""),
@@ -86,6 +100,24 @@ export function ConverterPanel({
         return;
       }
       applySelectedFile({ path: picked, name: basename(picked) });
+    } catch (error) {
+      onStatusChange("error");
+      onMessageChange(formatError(error));
+    }
+  }
+
+  async function handleBrowseBatchDir() {
+    try {
+      const picked = await openDialog({
+        multiple: false,
+        directory: true,
+        title: "选择包含源文件的文件夹",
+      });
+      if (typeof picked !== "string") {
+        return;
+      }
+      setBatchDir(picked);
+      setPreviewResult(null);
     } catch (error) {
       onStatusChange("error");
       onMessageChange(formatError(error));
@@ -166,15 +198,104 @@ export function ConverterPanel({
     }
   }
 
-  async function handleReveal() {
-    if (!lastOutput?.outputPath) {
+  async function handlePreview() {
+    if (!batchDir) {
+      onStatusChange("error");
+      onMessageChange("请先选择文件夹。");
       return;
     }
+
+    onStatusChange("converting");
+    onMessageChange("正在扫描...");
+
     try {
-      await revealItemInDir(lastOutput.outputPath);
+      const result = await invoke<PreviewBatchResult>("preview_batch", {
+        args: {
+          directory: batchDir,
+          sourceFormat: sourceFormat.toLowerCase(),
+          targetFormat: selectedFormat.toLowerCase(),
+        },
+      });
+
+      setPreviewResult(result);
+      onStatusChange("ready");
+      setShowConfirmModal(true);
+      onMessageChange(`找到 ${result.totalCount} 个 .${result.sourceFormat} 文件`);
     } catch (error) {
       onStatusChange("error");
       onMessageChange(formatError(error));
+    }
+  }
+
+  async function handleBatchConvert(checkedPaths: Set<string>, outDir: string) {
+    if (!previewResult) return;
+    const selected = previewResult.files.filter((f) => checkedPaths.has(f.inputPath));
+    if (selected.length === 0) {
+      onStatusChange("error");
+      onMessageChange("没有选中任何文件。");
+      return;
+    }
+
+    setShowConfirmModal(false);
+    onStatusChange("converting");
+    onMessageChange("批量转换中...");
+    setBatchProgress(null);
+    setBatchResults(null);
+    setBatchOutDir(outDir);
+
+    const tasks: BatchConvertTask[] = selected.map((f, i) => ({
+      index: i,
+      inputPath: f.inputPath,
+      outputPath: buildOutputPath(f.inputPath, previewResult.targetFormat, outDir),
+    }));
+
+    const channel = new Channel<BatchProgress>();
+    channel.onmessage = (update) => {
+      setBatchProgress(update);
+    };
+
+    try {
+      const results = await invoke<BatchItemResult[]>("convert_batch", {
+        args: {
+          files: tasks,
+          outDir,
+          targetFormat: previewResult.targetFormat,
+          options: {},
+          max_concurrency: 4,
+        },
+        onProgress: channel,
+      });
+
+      setBatchProgress(null);
+      setBatchResults(results);
+      onStatusChange("success");
+      onMessageChange(`完成：${results.filter((r) => r.success).length} 成功，${results.filter((r) => !r.success).length} 失败`);
+    } catch (error) {
+      onStatusChange("error");
+      onMessageChange(formatError(error));
+      setBatchProgress(null);
+    }
+  }
+
+  async function handleReveal() {
+    if (lastOutput?.outputPath) {
+      try {
+        await revealItemInDir(lastOutput.outputPath);
+      } catch (error) {
+        onStatusChange("error");
+        onMessageChange(formatError(error));
+      }
+    }
+  }
+
+  async function handleRevealBatch() {
+    if (batchOutDir) {
+      try {
+        await revealItemInDir(batchOutDir);
+      } catch (error) {
+        onStatusChange("error");
+        onMessageChange(formatError(error));
+      }
     }
   }
 
@@ -184,45 +305,110 @@ export function ConverterPanel({
     <>
       <section className="main-panel" aria-label={tool.title}>
         <PanelTitle tool={tool} />
-        <DropArea
-          selectedFile={selectedFile}
-          status={status}
-          onDrop={handleDrop}
-          onBrowse={handleBrowseFile}
-        />
-        <FormatStrip
-          formats={tool.formats}
-          selectedFormat={selectedFormat}
-          onSelectFormat={setSelectedFormat}
-        />
-        <ConversionFields
-          formats={tool.formats}
-          inputFormat={inputFormat}
-          selectedFormat={selectedFormat}
-          outputPath={outputPathDisplay}
-          onInputFormatChange={setInputFormat}
-          onOutputFormatChange={setSelectedFormat}
-          onBrowseOutputDir={handleBrowseOutputDir}
-        />
-        <footer className="actions">
-          <button
-            className="button button-muted button-with-icon"
-            type="button"
-            onClick={handleBrowseFile}
-          >
-            <Icon name="folder" />
-            选择文件
-          </button>
-          <button
-            className="button button-primary button-with-icon"
-            disabled={status === "converting" || !selectedFile}
-            onClick={handleConvert}
-            type="button"
-          >
-            {status === "converting" ? "转换中" : "开始转换"}
-            <Icon name="play" />
-          </button>
-        </footer>
+        {convertMode === "single" ? (
+          <>
+            <DropArea
+              selectedFile={selectedFile}
+              status={status}
+              onDrop={handleDrop}
+              onBrowse={handleBrowseFile}
+            />
+            <FormatStrip
+              formats={tool.formats}
+              selectedFormat={selectedFormat}
+              onSelectFormat={setSelectedFormat}
+            />
+            <ConversionFields
+              formats={tool.formats}
+              inputFormat={inputFormat}
+              selectedFormat={selectedFormat}
+              outputPath={outputPathDisplay}
+              onInputFormatChange={setInputFormat}
+              onOutputFormatChange={setSelectedFormat}
+              onBrowseOutputDir={handleBrowseOutputDir}
+            />
+            <footer className="actions actions-split">
+              <button
+                className="button button-muted button-with-icon"
+                type="button"
+                onClick={handleBrowseFile}
+              >
+                <Icon name="folder" />
+                选择文件
+              </button>
+              <ModeToggleInline convertMode={convertMode} onModeChange={(mode) => {
+                setConvertMode(mode);
+                setShowConfirmModal(false);
+                setPreviewResult(null);
+                setBatchProgress(null);
+                setBatchResults(null);
+                if (mode === "single") {
+                  setBatchDir(null);
+                }
+              }} />
+              <button
+                className="button button-primary button-with-icon"
+                disabled={status === "converting" || !selectedFile}
+                onClick={handleConvert}
+                type="button"
+              >
+                {status === "converting" ? "转换中" : "开始转换"}
+                <Icon name="play" />
+              </button>
+            </footer>
+          </>
+        ) : (
+          <>
+            <DropArea
+              selectedFile={batchDir ? { path: batchDir, name: basename(batchDir) } : null}
+              status={status}
+              onDrop={() => {}}
+              onBrowse={handleBrowseBatchDir}
+              isDirectory
+            />
+            <FormatStrip
+              formats={tool.formats}
+              selectedFormat={sourceFormat}
+              onSelectFormat={setSourceFormat}
+              label="源格式"
+            />
+            <FormatStrip
+              formats={tool.formats}
+              selectedFormat={selectedFormat}
+              onSelectFormat={setSelectedFormat}
+              label="目标格式"
+            />
+            <footer className="actions actions-split">
+              <button
+                className="button button-muted button-with-icon"
+                type="button"
+                onClick={handleBrowseBatchDir}
+              >
+                <Icon name="folder" />
+                选择文件夹
+              </button>
+              <ModeToggleInline convertMode={convertMode} onModeChange={(mode) => {
+                setConvertMode(mode);
+                setShowConfirmModal(false);
+                setPreviewResult(null);
+                setBatchProgress(null);
+                setBatchResults(null);
+                if (mode === "single") {
+                  setBatchDir(null);
+                }
+              }} />
+              <button
+                className="button button-primary button-with-icon"
+                disabled={status === "converting" || !batchDir}
+                onClick={handlePreview}
+                type="button"
+              >
+                <Icon name="play" />
+                预览
+              </button>
+            </footer>
+          </>
+        )}
       </section>
       <StatusPanel
         tool={tool}
@@ -235,7 +421,48 @@ export function ConverterPanel({
         logs={logBuffer}
         onReveal={handleReveal}
       />
+      {showConfirmModal && previewResult && (
+        <ConfirmModal
+          previewResult={previewResult}
+          onConfirm={handleBatchConvert}
+          onCancel={() => setShowConfirmModal(false)}
+        />
+      )}
+      {batchProgress && (
+        <BatchProgressOverlay
+          progress={batchProgress}
+          onReveal={handleRevealBatch}
+        />
+      )}
+      {batchResults && (
+        <BatchResultsOverlay
+          results={batchResults}
+          onReveal={handleRevealBatch}
+          onClose={() => setBatchResults(null)}
+        />
+      )}
     </>
+  );
+}
+
+function ModeToggleInline({ convertMode, onModeChange }: { convertMode: ConvertMode; onModeChange: (mode: ConvertMode) => void }) {
+  return (
+    <div className="mode-segmented">
+      <button
+        className={convertMode === "single" ? "mode-segment active" : "mode-segment"}
+        onClick={() => onModeChange("single")}
+        type="button"
+      >
+        单个文件
+      </button>
+      <button
+        className={convertMode === "batch" ? "mode-segment active" : "mode-segment"}
+        onClick={() => onModeChange("batch")}
+        type="button"
+      >
+        批量处理
+      </button>
+    </div>
   );
 }
 
@@ -258,11 +485,13 @@ function DropArea({
   status,
   onDrop,
   onBrowse,
+  isDirectory = false,
 }: {
   selectedFile: SelectedFile | null;
   status: ConvertStatus;
   onDrop: (event: React.DragEvent<HTMLButtonElement>) => void;
   onBrowse: () => void;
+  isDirectory?: boolean;
 }) {
   return (
     <button
@@ -275,8 +504,8 @@ function DropArea({
       <span className="drop-glyph">
         <Icon name="folder" />
       </span>
-      <strong>{selectedFile ? selectedFile.name : "拖入文件或点击选择"}</strong>
-      <span>{selectedFile ? selectedFile.path : "支持从文件管理器拖入，或点击此区域浏览"}</span>
+      <strong>{selectedFile ? selectedFile.name : isDirectory ? "拖入文件夹或点击选择" : "拖入文件或点击选择"}</strong>
+      <span>{selectedFile ? selectedFile.path : isDirectory ? "支持从文件管理器拖入文件夹，或点击此区域浏览" : "支持从文件管理器拖入，或点击此区域浏览"}</span>
     </button>
   );
 }
@@ -285,13 +514,15 @@ function FormatStrip({
   formats,
   selectedFormat,
   onSelectFormat,
+  label,
 }: {
   formats: string[];
   selectedFormat: string;
   onSelectFormat: (format: string) => void;
+  label?: string;
 }) {
   return (
-    <div className="format-strip" aria-label="格式选择">
+    <div className="format-strip" aria-label={label ?? "格式选择"}>
       {formats.map((format) => (
         <button
           key={format}
@@ -495,6 +726,241 @@ function PipelineLogs({ logs }: { logs: LogEntry[] }) {
   );
 }
 
+function ConfirmModal({
+  previewResult,
+  onConfirm,
+  onCancel,
+}: {
+  previewResult: PreviewBatchResult;
+  onConfirm: (checkedPaths: Set<string>, outDir: string) => void;
+  onCancel: () => void;
+}) {
+  const [checked, setChecked] = useState<Set<string>>(
+    () => new Set(previewResult.files.map((f) => f.inputPath)),
+  );
+  const [outDir, setOutDir] = useState(previewResult.outDir);
+
+  const allChecked = checked.size === previewResult.files.length;
+  const checkedCount = checked.size;
+
+  function toggleAll() {
+    if (allChecked) {
+      setChecked(new Set());
+    } else {
+      setChecked(new Set(previewResult.files.map((f) => f.inputPath)));
+    }
+  }
+
+  function toggleOne(path: string) {
+    setChecked((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) {
+        next.delete(path);
+      } else {
+        next.add(path);
+      }
+      return next;
+    });
+  }
+
+  const checkedFiles = previewResult.files.filter((f) => checked.has(f.inputPath));
+  const checkedSize = checkedFiles.reduce((sum, f) => sum + f.sizeBytes, 0);
+
+  return (
+    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label="批量转换确认" style={{ width: "min(600px, 100%)" }}>
+        <header className="modal-head">
+          <h2>批量转换确认</h2>
+          <button className="modal-close" type="button" aria-label="关闭" onClick={onCancel}>
+            <Icon name="close" />
+          </button>
+        </header>
+        <div className="modal-body">
+          <p className="modal-section-hint">
+            找到 <strong>{previewResult.totalCount}</strong> 个 .{previewResult.sourceFormat} 文件，
+            将转为 <strong>.{previewResult.targetFormat}</strong>
+          </p>
+          <label style={{ display: "grid", gap: "4px", marginBottom: "10px", fontSize: "12px", color: "var(--text-muted)", fontWeight: 600 }}>
+            <span>输出位置</span>
+            <div className="path-input">
+              <input
+                value={outDir}
+                onChange={(e) => setOutDir(e.target.value)}
+                spellCheck={false}
+              />
+              <button aria-label="选择输出位置" type="button" onClick={async () => {
+                try {
+                  const picked = await openDialog({ multiple: false, directory: true, title: "选择输出文件夹" });
+                  if (typeof picked === "string") setOutDir(picked);
+                } catch { /* ignore */ }
+              }}>
+                <Icon name="openFolder" />
+              </button>
+            </div>
+          </label>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "4px 0 8px", borderBottom: "2px solid var(--border-default)" }}>
+            <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "var(--text-muted)", cursor: "pointer", userSelect: "none" }}>
+              <input
+                type="checkbox"
+                checked={allChecked}
+                onChange={toggleAll}
+                style={{ cursor: "pointer", accentColor: "var(--accent)" }}
+              />
+              全选 ({checkedCount}/{previewResult.totalCount})
+            </label>
+          </div>
+          <div style={{ maxHeight: "220px", overflowY: "auto", marginBottom: "12px" }}>
+            {previewResult.files.map((file) => (
+              <label
+                key={file.inputPath}
+                style={{
+                  display: "flex", alignItems: "center", gap: "8px",
+                  padding: "4px 0", fontSize: "12px", color: "var(--text-muted)",
+                  borderBottom: "1px solid var(--border-default)",
+                  cursor: "pointer", userSelect: "none",
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={checked.has(file.inputPath)}
+                  onChange={() => toggleOne(file.inputPath)}
+                  style={{ flexShrink: 0, cursor: "pointer", accentColor: "var(--accent)" }}
+                />
+                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 }}>{file.name}</span>
+                <span style={{ flexShrink: 0 }}>{formatBytes(file.sizeBytes)}</span>
+              </label>
+            ))}
+          </div>
+          <p style={{ fontSize: "13px", fontWeight: 600, color: "var(--text-primary)", margin: "0 0 8px" }}>
+            已选：{checkedCount} 个文件，{formatBytes(checkedSize)}
+          </p>
+          {previewResult.skippedUnsupported > 0 && (
+            <p style={{ fontSize: "12px", color: "var(--danger-strong)", background: "var(--danger-soft)", padding: "6px 10px", borderRadius: "var(--radius-sm)", margin: "0 0 8px" }}>
+              注意：有 {previewResult.skippedUnsupported} 个 .{previewResult.sourceFormat} 文件因格式不支持被跳过
+            </p>
+          )}
+        </div>
+        <footer className="modal-foot">
+          <button className="button button-muted" type="button" onClick={onCancel}>
+            取消
+          </button>
+          <button
+            className="button button-primary"
+            type="button"
+            disabled={checkedCount === 0}
+            onClick={() => onConfirm(checked, outDir)}
+          >
+            确认开始转换 ({checkedCount})
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
+}
+
+function BatchProgressOverlay({
+  progress,
+  onReveal,
+}: {
+  progress: BatchProgress;
+  onReveal: () => void;
+}) {
+  const percent = Math.round(progress.overallProgress * 100);
+  const done = progress.stage === "done";
+
+  return (
+    <div className="modal-backdrop">
+      <div className="modal" role="dialog" aria-modal="true" aria-label="批量转换进度">
+        <header className="modal-head">
+          <h2>{done ? "批量转换完成" : "批量转换中"}</h2>
+        </header>
+        <div className="modal-body">
+          <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "8px", fontSize: "14px", fontWeight: 600 }}>
+            <span>文件 {progress.completed}/{progress.total}</span>
+            <span>{percent}%</span>
+          </div>
+          <div className="pipeline-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
+            <div className="pipeline-fill" style={{ width: `${Math.max(2, percent)}%` }} />
+          </div>
+          {progress.currentFile && (
+            <div style={{ marginTop: "16px" }}>
+              <p style={{ fontSize: "12px", color: "var(--text-muted)", margin: "0 0 6px" }}>当前：{progress.currentFile}</p>
+              {progress.currentProgress !== null && (
+                <div className="pipeline-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress.currentProgress * 100)}>
+                  <div className="pipeline-fill" style={{ width: `${Math.max(2, Math.round(progress.currentProgress * 100))}%` }} />
+                </div>
+              )}
+            </div>
+          )}
+          <div style={{ display: "flex", gap: "16px", marginTop: "14px", fontSize: "13px", color: "var(--text-secondary)" }}>
+            <span>成功 {progress.completed - progress.failed}</span>
+            <span style={{ color: "var(--danger-strong)" }}>失败 {progress.failed}</span>
+            <span>等待 {progress.total - progress.completed}</span>
+          </div>
+          {done && (
+            <div style={{ marginTop: "16px" }}>
+              <button className="button button-muted button-with-icon" type="button" onClick={onReveal}>
+                <Icon name="openFolder" />
+                打开输出文件夹
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function BatchResultsOverlay({
+  results,
+  onReveal,
+  onClose,
+}: {
+  results: BatchItemResult[];
+  onReveal: () => void;
+  onClose: () => void;
+}) {
+  const successCount = results.filter((r) => r.success).length;
+  const failCount = results.filter((r) => !r.success).length;
+
+  return (
+    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label="批量转换结果">
+        <header className="modal-head">
+          <h2>转换结果</h2>
+          <button className="modal-close" type="button" aria-label="关闭" onClick={onClose}>
+            <Icon name="close" />
+          </button>
+        </header>
+        <div className="modal-body">
+          <p style={{ fontSize: "13px", color: "var(--text-muted)", margin: "0 0 10px" }}>
+            成功 {successCount} · 失败 {failCount}
+          </p>
+          <div style={{ maxHeight: "300px", overflowY: "auto" }}>
+            {results.map((result) => (
+              <div key={result.index} style={{ display: "flex", alignItems: "center", gap: "10px", padding: "5px 0", borderBottom: "1px solid var(--border-default)", fontSize: "12px" }}>
+                <span style={{ flexShrink: 0 }}>{result.success ? "✅" : "❌"}</span>
+                <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{basename(result.inputPath)}</span>
+                <span style={{ flexShrink: 0, color: "var(--text-muted)" }}>{formatDuration(result.durationMs)}</span>
+                {result.error && <span style={{ flexShrink: 0, color: "var(--danger-strong)", cursor: "help" }} title={result.error}>详情</span>}
+              </div>
+            ))}
+          </div>
+        </div>
+        <footer className="modal-foot">
+          <button className="button button-muted" type="button" onClick={onClose}>
+            关闭
+          </button>
+          <button className="button button-muted button-with-icon" type="button" onClick={onReveal}>
+            <Icon name="openFolder" />
+            打开输出文件夹
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
+}
+
 function formatLogTime(ms: number): string {
   const s = Math.floor(ms / 1000);
   const m = Math.floor(s / 60);
@@ -552,6 +1018,13 @@ function formatDuration(ms: number): string {
   const m = Math.floor(seconds / 60);
   const s = Math.round(seconds % 60);
   return `${m}:${s.toString().padStart(2, "0")}`;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 function formatError(error: unknown): string {

@@ -1,3 +1,47 @@
+export type ConvertMode = "single" | "batch";
+
+export type PreviewBatchResult = {
+  outDir: string;
+  sourceFormat: string;
+  targetFormat: string;
+  files: BatchFileInfo[];
+  totalCount: number;
+  skippedUnsupported: number;
+};
+
+export type BatchFileInfo = {
+  name: string;
+  inputPath: string;
+  outputPath: string;
+  sizeBytes: number;
+};
+
+export type BatchConvertTask = {
+  index: number;
+  inputPath: string;
+  outputPath: string;
+};
+
+export type BatchProgress = {
+  stage: "converting" | "done";
+  total: number;
+  completed: number;
+  failed: number;
+  currentFile: string | null;
+  currentProgress: number | null;
+  overallProgress: number;
+  message: string | null;
+};
+
+export type BatchItemResult = {
+  index: number;
+  inputPath: string;
+  outputPath: string;
+  success: boolean;
+  durationMs: number;
+  error: string | null;
+};
+
 export type ToolCategory = "video" | "image" | "document" | "archive";
 
 export type ToolItem = {

@@ -12,6 +12,7 @@ use agent::{
     RepairResponse,
 };
 use converter::{
+    batch::{self, BatchConvertArgs, BatchItemResult, BatchProgress, PreviewBatchArgs, PreviewBatchResult},
     ConversionError, ConversionOutput, ConversionRequest, ConverterContext, FnReporter,
     ProgressUpdate,
 };
@@ -74,6 +75,34 @@ fn convert_file(
         },
         &reporter,
     )
+}
+
+#[tauri::command]
+fn preview_batch(
+    app: tauri::AppHandle,
+    args: PreviewBatchArgs,
+    plugin_manager: State<'_, Arc<PluginManager>>,
+) -> Result<PreviewBatchResult, ConversionError> {
+    let ctx = ConverterContext::from_app(&app)?
+        .with_plugins(plugin_manager.plugins_root().to_path_buf());
+    batch::preview_batch(&ctx, &args)
+}
+
+#[tauri::command]
+async fn convert_batch(
+    app: tauri::AppHandle,
+    args: BatchConvertArgs,
+    on_progress: Channel<BatchProgress>,
+    plugin_manager: State<'_, Arc<PluginManager>>,
+) -> Result<Vec<BatchItemResult>, ConversionError> {
+    let ctx = ConverterContext::from_app(&app)?
+        .with_plugins(plugin_manager.plugins_root().to_path_buf());
+
+    tokio::task::spawn_blocking(move || batch::run_batch(&ctx, &args, on_progress))
+        .await
+        .map_err(|e| ConversionError::Io {
+            message: e.to_string(),
+        })
 }
 
 #[derive(Debug, Deserialize)]
@@ -279,6 +308,8 @@ pub fn run() {
             set_theme,
             greet,
             convert_file,
+            preview_batch,
+            convert_batch,
             agent_plan,
             agent_execute,
             agent_repair,

@@ -341,6 +341,33 @@ button { border: 0; }
 
 /* ── Actions / Buttons ── */
 .actions { display: flex; justify-content: flex-end; gap: 14px; margin-top: 28px; padding-top: 22px; border-top: 1px solid var(--border-default); }
+.actions-split { justify-content: space-between; }
+
+.mode-segmented {
+  display: flex; align-items: center;
+  background: var(--fill-muted);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius);
+  padding: 3px;
+}
+
+.mode-segment {
+  height: 32px; padding: 0 18px;
+  border: none; border-radius: calc(var(--radius) - 2px);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px; font-weight: 600; letter-spacing: 0.01em;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.mode-segment.active {
+  background: var(--bg-surface-raised);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-sm);
+}
+
+.mode-segment:not(.active):hover { color: var(--text-secondary); background: var(--bg-control-hover); }
 
 .button {
   height: 44px; min-width: 90px; padding: 0 22px;

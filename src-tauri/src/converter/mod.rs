@@ -1,4 +1,5 @@
 pub mod archive;
+pub mod batch;
 pub mod document;
 pub mod image;
 pub mod video;
