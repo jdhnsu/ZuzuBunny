@@ -49,6 +49,19 @@ function App() {
   }, [theme]);
 
   useEffect(() => {
+    if (settings) {
+      invoke("save_mcp_config", {
+        config: {
+          enabled: settings.mcpEnabled,
+          port: settings.mcpPort,
+        }
+      }).catch((err) => {
+        console.error("Failed to sync MCP settings to backend:", err);
+      });
+    }
+  }, [settings.mcpEnabled, settings.mcpPort]);
+
+  useEffect(() => {
     let unlisten: (() => void) | undefined;
     listen<string>("theme-changed", (event) => {
       const t = event.payload as "light" | "dark";
@@ -125,6 +138,14 @@ function App() {
         onClose={() => setSettingsOpen(false)}
         onSave={(next) => {
           update(next);
+          invoke("save_mcp_config", {
+            config: {
+              enabled: next.mcpEnabled,
+              port: next.mcpPort,
+            }
+          }).catch((err) => {
+            console.error("Failed to save MCP config:", err);
+          });
           setSettingsOpen(false);
         }}
         onReset={reset}

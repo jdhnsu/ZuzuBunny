@@ -3,6 +3,7 @@ pub mod agent;
 pub mod converter;
 pub mod manager;
 pub mod system;
+pub mod mcp;
 
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
@@ -202,6 +203,30 @@ fn uninstall_plugin(
     plugin_manager.uninstall(&args.tool)
 }
 
+#[tauri::command]
+fn get_mcp_config(plugin_manager: State<'_, Arc<PluginManager>>) -> Result<mcp::McpConfig, String> {
+    Ok(mcp::load_config(plugin_manager.plugins_root()))
+}
+
+#[tauri::command]
+async fn save_mcp_config(
+    app: tauri::AppHandle,
+    config: mcp::McpConfig,
+    plugin_manager: State<'_, Arc<PluginManager>>,
+    mcp_manager: State<'_, Arc<mcp::McpManager>>,
+) -> Result<(), String> {
+    mcp::save_config(plugin_manager.plugins_root(), &config)
+        .map_err(|e| format!("Failed to save config: {}", e))?;
+
+    if config.enabled {
+        mcp_manager.start(app, config.port).await?;
+    } else {
+        mcp_manager.stop().await?;
+    }
+
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -216,8 +241,22 @@ pub fn run() {
                     .join("zuzubunny")
                     .join("plugins")
             };
-            let plugin_manager = Arc::new(PluginManager::init(plugins_root));
-            app.manage(plugin_manager);
+            let plugin_manager = Arc::new(PluginManager::init(plugins_root.clone()));
+            app.manage(plugin_manager.clone());
+
+            let mcp_manager = Arc::new(mcp::McpManager::new(plugins_root.clone(), plugin_manager.clone()));
+            let mcp_config = mcp::load_config(&plugins_root);
+            if mcp_config.enabled {
+                let mcp_manager_clone = mcp_manager.clone();
+                let app_handle = app.handle().clone();
+                let port = mcp_config.port;
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = mcp_manager_clone.start(app_handle, port).await {
+                        eprintln!("Failed to auto-start MCP server: {}", e);
+                    }
+                });
+            }
+            app.manage(mcp_manager);
 
             let handle = app.handle().clone();
             if let Some(window) = app.get_webview_window("main") {
@@ -246,6 +285,8 @@ pub fn run() {
             get_plugins,
             install_plugin,
             uninstall_plugin,
+            get_mcp_config,
+            save_mcp_config,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

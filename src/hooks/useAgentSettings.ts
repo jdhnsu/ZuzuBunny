@@ -21,6 +21,8 @@ function readFromStorage(): AgentSettings {
         typeof parsed.temperature === "number"
           ? parsed.temperature
           : DEFAULT_AGENT_SETTINGS.temperature,
+      mcpEnabled: parsed.mcpEnabled ?? DEFAULT_AGENT_SETTINGS.mcpEnabled,
+      mcpPort: parsed.mcpPort ?? DEFAULT_AGENT_SETTINGS.mcpPort,
     };
   } catch {
     return DEFAULT_AGENT_SETTINGS;

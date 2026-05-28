@@ -7,7 +7,7 @@ import { DEFAULT_AGENT_SETTINGS, type AgentSettings, type PluginInfo, type ZipPr
 
 type SettingsModalProps = {
   open: boolean;
-  initialTab?: "ai" | "plugins";
+  initialTab?: "ai" | "plugins" | "mcp";
   settings: AgentSettings;
   theme?: "light" | "dark";
   onToggleTheme?: () => void;
@@ -46,7 +46,7 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const [draft, setDraft] = useState<AgentSettings>(settings);
   const [showKey, setShowKey] = useState(false);
-  const [tab, setTab] = useState<"ai" | "plugins">(initialTab);
+  const [tab, setTab] = useState<"ai" | "plugins" | "mcp">(initialTab);
 
   useEffect(() => {
     if (open) {
@@ -68,6 +68,8 @@ export function SettingsModal({
       apiKey: draft.apiKey.trim(),
       model: draft.model.trim(),
       temperature: clampTemperature(draft.temperature),
+      mcpEnabled: draft.mcpEnabled,
+      mcpPort: draft.mcpPort,
     });
   }
 
@@ -99,6 +101,13 @@ export function SettingsModal({
               onClick={() => setTab("plugins")}
             >
               插件
+            </button>
+            <button
+              type="button"
+              className={`settings-tab ${tab === "mcp" ? "active" : ""}`}
+              onClick={() => setTab("mcp")}
+            >
+              MCP 服务
             </button>
           </div>
           <button
@@ -225,8 +234,82 @@ export function SettingsModal({
             </div>
           </footer>
           </>
-          ) : (
+          ) : tab === "plugins" ? (
             <PluginsTab />
+          ) : (
+            <>
+              <section className="modal-section">
+                <h3>Model Context Protocol (MCP) 服务</h3>
+                <p className="modal-section-hint">
+                  启用本地 MCP 服务以支持其它 AI 编程工具（如 Cursor, Windsurf, Codex）跨进程调用 ZuzuBunny 的文件转换能力。
+                </p>
+
+                <div className="theme-toggle" style={{ margin: "20px 0", cursor: "pointer" }} onClick={() => update("mcpEnabled", !draft.mcpEnabled)}>
+                  <span className="theme-toggle-label">
+                    <Icon name="settings" />
+                    启用 MCP 服务
+                  </span>
+                  <span
+                    className={draft.mcpEnabled ? "theme-toggle-switch on" : "theme-toggle-switch"}
+                    role="switch"
+                    aria-checked={draft.mcpEnabled}
+                    aria-label="启用 MCP 服务"
+                  />
+                </div>
+
+                <label className="modal-field">
+                  <span>服务端口</span>
+                  <input
+                    type="number"
+                    value={draft.mcpPort}
+                    onChange={(event) => update("mcpPort", Math.max(1, Math.min(65535, Number(event.target.value) || 3015)))}
+                    placeholder="3015"
+                    disabled={!draft.mcpEnabled}
+                    spellCheck={false}
+                  />
+                  <small className="modal-field-hint">
+                    默认端口为 3015。若端口冲突，请更换为其它空闲端口。
+                  </small>
+                </label>
+
+                {draft.mcpEnabled && (
+                  <div style={{ marginTop: "24px", padding: "12px", background: "rgba(255,255,255,0.03)", borderRadius: "8px", border: "1px dashed rgba(255,255,255,0.08)" }}>
+                    <p style={{ margin: 0, fontSize: "0.85rem", color: "var(--text-muted)" }}>
+                      服务已就绪！您可以在浏览器中访问以下指南以查看详细配置说明：
+                    </p>
+                    <a 
+                      href={`http://localhost:${draft.mcpPort}/mcp/doc`} 
+                      target="_blank" 
+                      rel="noopener noreferrer"
+                      style={{ display: "inline-block", marginTop: "8px", color: "var(--primary-color)", fontSize: "0.9rem", fontWeight: 600, textDecoration: "none" }}
+                    >
+                      打开 MCP 配置与使用指南 &rarr;
+                    </a>
+                  </div>
+                )}
+              </section>
+
+              <footer className="modal-foot">
+                <button
+                  type="button"
+                  className="button button-muted"
+                  onClick={() => {
+                    onReset();
+                    setDraft(DEFAULT_AGENT_SETTINGS);
+                  }}
+                >
+                  重置默认
+                </button>
+                <div className="modal-foot-actions">
+                  <button type="button" className="button button-muted" onClick={onClose}>
+                    取消
+                  </button>
+                  <button type="button" className="button button-primary" onClick={handleSave}>
+                    保存
+                  </button>
+                </div>
+              </footer>
+            </>
           )}
         </div>
       </div>

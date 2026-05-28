@@ -1,4 +1,5 @@
 import { Icon } from "./Icon";
+import { ZuzuLogo } from "./ZuzuLogo";
 import type { AppView, ToolItem } from "../types";
 
 type AppRailProps = {
@@ -12,7 +13,7 @@ export function AppRail({ tools, view, onSelectView, onOpenSettings }: AppRailPr
   return (
     <aside className="rail" aria-label="工具导航">
       <div className="app-mark" title="ZuzuBunny">
-        <img src="/zuzu.png" alt="ZuzuBunny" />
+        <ZuzuLogo />
       </div>
       <nav className="rail-nav">
         <button

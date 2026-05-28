@@ -39,6 +39,8 @@ export type AgentSettings = {
   apiKey: string;
   model: string;
   temperature: number;
+  mcpEnabled: boolean;
+  mcpPort: number;
 };
 
 export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
@@ -46,6 +48,8 @@ export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
   apiKey: "",
   model: "gpt-4o-mini",
   temperature: 0.15,
+  mcpEnabled: false,
+  mcpPort: 3015,
 };
 
 export type AgentAttachment = {

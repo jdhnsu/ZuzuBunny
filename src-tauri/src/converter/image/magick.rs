@@ -1,21 +1,25 @@
+//! ImageMagick 后端：核心图片格式转换。
+//!
+//! 处理 PNG/JPG/WebP/GIF/BMP/TIFF/ICO/PDF 等格式的双向转换，
+//! 带 `-monitor` 进度解析。
+
 use std::ffi::OsStr;
 use std::sync::{Arc, Mutex};
 
 use super::{
-    normalize_extension, run_tool_with_progress, ConversionCategory, ConversionOutput,
-    ConversionRequest, ConversionResult, Converter, ConverterContext, ProgressReporter,
-    ProgressUpdate,
+    super::{
+        normalize_extension, run_tool_with_progress, ConversionCategory, ConversionOutput,
+        ConversionRequest, ConversionResult, Converter, ConverterContext, ProgressReporter,
+        ProgressUpdate,
+    },
+    MAGICK_FORMATS,
 };
 
-const IMAGE_FORMATS: &[&str] = &[
-    "png", "jpg", "jpeg", "webp", "gif", "bmp", "tiff", "tif", "ico", "heic", "avif", "pdf",
-];
+pub struct MagickBackend;
 
-pub struct ImageConverter;
-
-impl Converter for ImageConverter {
+impl Converter for MagickBackend {
     fn id(&self) -> &'static str {
-        "image"
+        "magick"
     }
 
     fn category(&self) -> ConversionCategory {
@@ -23,7 +27,7 @@ impl Converter for ImageConverter {
     }
 
     fn supports(&self, input_ext: &str, output_ext: &str) -> bool {
-        IMAGE_FORMATS.contains(&input_ext) && IMAGE_FORMATS.contains(&output_ext)
+        MAGICK_FORMATS.contains(&input_ext) && MAGICK_FORMATS.contains(&output_ext)
     }
 
     fn convert(
@@ -103,6 +107,8 @@ impl Converter for ImageConverter {
         Ok(output)
     }
 }
+
+// ── 进度解析 ──
 
 #[derive(Default)]
 struct MagickProgress {
@@ -204,7 +210,7 @@ mod tests {
 
     #[test]
     fn supports_pdf_as_input_and_output() {
-        let conv = ImageConverter;
+        let conv = MagickBackend;
         assert!(conv.supports("pdf", "png"));
         assert!(conv.supports("pdf", "jpg"));
         assert!(conv.supports("png", "pdf"));

@@ -10,8 +10,8 @@ export const tools: ToolItem[] = [
   {
     id: "image",
     title: "图片转换",
-    formats: ["PNG", "JPG", "WEBP", "AVIF", "PDF"],
-    description: "使用 ImageMagick 转换和压缩图片，支持 PDF 与图片互转。",
+    formats: ["PNG", "JPG", "WEBP", "AVIF", "SVG", "EPS", "PSD", "HEIC", "GIF", "BMP", "TIFF", "ICO", "PDF"],
+    description: "使用 ImageMagick、Vips、Resvg 多后端转换，支持 SVG/EPS/PSD/HEIC 等格式。",
   },
   {
     id: "document",
