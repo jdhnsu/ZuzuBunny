@@ -45,6 +45,7 @@ function App() {
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
+    invoke("set_theme", { theme }).catch(() => {});
   }, [theme]);
 
   useEffect(() => {

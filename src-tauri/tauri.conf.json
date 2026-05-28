@@ -15,8 +15,7 @@
         "title": "zuzubunny",
         "width": 800,
         "height": 600,
-        "transparent": false,
-        "backgroundColor": "#0f1219",
+        "decorations": true,
         "windowEffects": {
           "effects": ["mica"],
           "state": "active"

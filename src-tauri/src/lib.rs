@@ -27,6 +27,16 @@ fn get_initial_theme(window: tauri::Window) -> String {
 }
 
 #[tauri::command]
+fn set_theme(window: tauri::Window, theme: &str) {
+    let t = match theme {
+        "dark" => tauri::Theme::Dark,
+        "light" => tauri::Theme::Light,
+        _ => return,
+    };
+    let _ = window.set_theme(Some(t));
+}
+
+#[tauri::command]
 fn greet(name: &str) -> String {
     format!("Hello, {}! You've been greeted from Rust!", name)
 }
@@ -227,6 +237,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_initial_theme,
+            set_theme,
             greet,
             convert_file,
             agent_plan,

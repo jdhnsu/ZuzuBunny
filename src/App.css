@@ -50,7 +50,6 @@
     Manrope, "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont,
     sans-serif;
   color: var(--text-primary);
-  background: var(--bg);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
@@ -116,6 +115,13 @@
 /* ── Reset ── */
 * { box-sizing: border-box; }
 
+:root {
+  color-scheme: light;
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+}
+
 html, body { background: transparent; }
 
 body {
@@ -143,7 +149,7 @@ button { border: 0; }
   height: 100vh;
   display: grid;
   grid-template-columns: 72px minmax(0, 1fr);
-  background: var(--bg);
+  background: transparent;
 }
 
 /* ── Rail ── */
