@@ -1,0 +1,9 @@
+{
+  "entries": {
+    "pandoc": {
+      "tool": "pandoc",
+      "status": "installed",
+      "exe_path": "pandoc/pandoc.exe"
+    }
+  }
+}
