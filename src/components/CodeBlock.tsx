@@ -40,7 +40,7 @@ export function CodeBlock({
         <span className="code-block-lang">{language || "text"}</span>
         <div className="code-block-actions">
           <button
-            className="code-block-icon"
+            className={`code-block-icon${copied ? " copied" : ""}`}
             type="button"
             onClick={handleCopy}
             aria-label={copied ? "已复制" : "复制"}

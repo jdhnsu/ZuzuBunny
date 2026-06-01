@@ -13,6 +13,8 @@ type IconName =
   | "attach"
   | "close"
   | "plus"
+  | "chevronLeft"
+  | "chevronRight"
   | "terminal";
 
 const paths: Record<IconName, string> = {
@@ -46,6 +48,10 @@ const paths: Record<IconName, string> = {
     "M6 6l12 12M18 6 6 18",
   plus:
     "M12 5v14M5 12h14",
+  chevronLeft:
+    "M15 18 9 12l6-6",
+  chevronRight:
+    "M9 6l6 6-6 6",
   terminal:
     "M5 7.5 9 12l-4 4.5M14.5 16.5H19",
 };

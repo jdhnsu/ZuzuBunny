@@ -2,6 +2,7 @@ import { useEffect, useState, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { AnimatePresence, motion } from "framer-motion";
 import { Icon } from "./Icon";
 import { DEFAULT_AGENT_SETTINGS, type AgentSettings, type PluginInfo, type ZipProgress } from "../types";
 
@@ -56,8 +57,6 @@ export function SettingsModal({
     }
   }, [open, settings, initialTab]);
 
-  if (!open) return null;
-
   function update<K extends keyof AgentSettings>(key: K, value: AgentSettings[K]) {
     setDraft((prev) => ({ ...prev, [key]: value }));
   }
@@ -78,13 +77,28 @@ export function SettingsModal({
   }
 
   return (
-    <div
-      className="modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
-      <div className="modal" role="dialog" aria-modal="true" aria-label="设置">
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          className="modal-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.15 }}
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) onClose();
+          }}
+        >
+          <motion.div
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="设置"
+            initial={{ opacity: 0, scale: 0.95, y: 8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.95, y: 8 }}
+            transition={{ duration: 0.2, ease: "easeOut" }}
+          >
         <header className="modal-head">
           <h2>设置</h2>
           <div className="settings-tabs">
@@ -121,8 +135,15 @@ export function SettingsModal({
         </header>
 
         <div className="modal-body">
-          {tab === "ai" ? (
-            <>
+          <AnimatePresence mode="wait">
+            {tab === "ai" ? (
+              <motion.div
+                key="ai"
+                initial={{ opacity: 0, x: -8 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: 8 }}
+                transition={{ duration: 0.15 }}
+              >
               {onToggleTheme ? (
                 <div className="theme-toggle" onClick={onToggleTheme}>
                   <span className="theme-toggle-label">
@@ -233,11 +254,25 @@ export function SettingsModal({
               </button>
             </div>
           </footer>
-          </>
+          </motion.div>
           ) : tab === "plugins" ? (
-            <PluginsTab />
+            <motion.div
+              key="plugins"
+              initial={{ opacity: 0, x: -8 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: 8 }}
+              transition={{ duration: 0.15 }}
+            >
+              <PluginsTab />
+            </motion.div>
           ) : (
-            <>
+            <motion.div
+              key="mcp"
+              initial={{ opacity: 0, x: -8 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: 8 }}
+              transition={{ duration: 0.15 }}
+            >
               <section className="modal-section">
                 <h3>Model Context Protocol (MCP) 服务</h3>
                 <p className="modal-section-hint">
@@ -309,11 +344,14 @@ export function SettingsModal({
                   </button>
                 </div>
               </footer>
-            </>
+            </motion.div>
           )}
+          </AnimatePresence>
         </div>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
+  )}
+</AnimatePresence>
   );
 }
 
