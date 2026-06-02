@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { AnimatePresence, motion } from "framer-motion";
 import { CodeBlock } from "./CodeBlock";
 import { Icon } from "./Icon";
 import {
@@ -18,7 +19,7 @@ import type {
   Message,
   ProgressUpdate,
   RepairResponse,
-  Session,
+  ToolCategory,
 } from "../types";
 
 type ZuzuAiPanelProps = {
@@ -27,6 +28,51 @@ type ZuzuAiPanelProps = {
 };
 
 const SETTINGS_INCOMPLETE = "请先在设置里填好 LLM 的 Base URL 与模型名。";
+
+type WorkflowTemplate = {
+  id: string;
+  icon: ToolCategory;
+  title: string;
+  hint: string;
+  prompt: string;
+  target?: string;
+};
+
+// 任务面板 / 侧栏共用的「快捷工作流」。点一下就把诉求灌进命令行。
+const WORKFLOWS: WorkflowTemplate[] = [
+  {
+    id: "video-compress",
+    icon: "video",
+    title: "压缩视频",
+    hint: "控制体积导出 MP4",
+    prompt: "把这个视频转成 mp4，体积控制在 100MB 内",
+    target: "mp4",
+  },
+  {
+    id: "image-batch",
+    icon: "image",
+    title: "批量转图片",
+    hint: "文件夹 PNG → WebP",
+    prompt: "批量把这个文件夹里的 png 压缩成 webp",
+    target: "webp",
+  },
+  {
+    id: "doc-export",
+    icon: "document",
+    title: "文档导出",
+    hint: "DOCX → Markdown",
+    prompt: "把这份 docx 文档导出为 markdown",
+    target: "md",
+  },
+  {
+    id: "archive-pack",
+    icon: "archive",
+    title: "打包压缩",
+    hint: "打包为 zip 归档",
+    prompt: "把这些文件打包成一个 zip",
+    target: "zip",
+  },
+];
 
 export function ZuzuAiPanel({ settings, onOpenSettings }: ZuzuAiPanelProps) {
   const {
@@ -45,8 +91,18 @@ export function ZuzuAiPanel({ settings, onOpenSettings }: ZuzuAiPanelProps) {
   const [attachments, setAttachments] = useState<AgentAttachment[]>([]);
   const [sending, setSending] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
-  const [showHistory, setShowHistory] = useState(false);
+  const [sideCollapsed, setSideCollapsed] = useState(false);
+  const [winWidth, setWinWidth] = useState(window.innerWidth);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    const onResize = () => setWinWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const expandedSideWidth = winWidth <= 900 ? 180 : winWidth <= 1100 ? 210 : 244;
 
   const messages = currentSession?.messages ?? [];
 
@@ -57,6 +113,22 @@ export function ZuzuAiPanel({ settings, onOpenSettings }: ZuzuAiPanelProps) {
   }, [messages]);
 
   const settingsReady = Boolean(settings.baseUrl.trim() && settings.model.trim());
+
+  function growTextarea(el: HTMLTextAreaElement) {
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 168)}px`;
+  }
+
+  function applyWorkflow(template: WorkflowTemplate) {
+    setInput(template.prompt);
+    setTargetFormat(template.target ?? "");
+    setGlobalError(null);
+    const el = inputRef.current;
+    if (el) {
+      el.focus();
+      requestAnimationFrame(() => growTextarea(el));
+    }
+  }
 
   async function handleAttach(directory: boolean) {
     try {
@@ -84,8 +156,8 @@ export function ZuzuAiPanel({ settings, onOpenSettings }: ZuzuAiPanelProps) {
     setAttachments([]);
     setTargetFormat("");
     setInput("");
-    setShowHistory(false);
     setGlobalError(null);
+    inputRef.current?.focus();
   }
 
   async function handleSend() {
@@ -136,6 +208,7 @@ export function ZuzuAiPanel({ settings, onOpenSettings }: ZuzuAiPanelProps) {
     setTargetFormat("");
     setSending(true);
     setGlobalError(null);
+    if (inputRef.current) inputRef.current.style.height = "auto";
 
     try {
       // history = 同会话内之前的轮次。本轮的 user 消息**不**包含在 history 里，
@@ -291,116 +364,217 @@ export function ZuzuAiPanel({ settings, onOpenSettings }: ZuzuAiPanelProps) {
   }
 
   const sessionList = useMemo(() => sessions.slice(0, 20), [sessions]);
+  const hasContext = attachments.length > 0 || input.trim().length > 0 || targetFormat.trim().length > 0;
 
   return (
-    <section className="ai-panel" aria-label="Zuzu AI">
-      <header className="ai-header">
-        <div className="ai-title">
-          <span className="ai-mark">
-            <Icon name="spark" />
-          </span>
-          <div>
-            <h2>Zuzu AI</h2>
-            <p>用自然语言描述你的转换需求，AI 会规划好命令。</p>
+    <section className="ai-workspace" aria-label="Zuzu AI">
+      <motion.aside
+        className="ai-side"
+        animate={{
+          width: sideCollapsed ? 58 : expandedSideWidth,
+          paddingLeft: sideCollapsed ? 8 : 10,
+          paddingRight: sideCollapsed ? 8 : 10,
+        }}
+        transition={{ type: "spring", stiffness: 420, damping: 34 }}
+      >
+        <div className="ai-side-topbar">
+          <div className="ai-side-brand">
+            <span className="ai-side-logo">
+              <Icon name="spark" />
+            </span>
+            <AnimatePresence>
+              {!sideCollapsed && (
+                <motion.div
+                  className="ai-side-brand-text"
+                  initial={{ opacity: 0, width: 0 }}
+                  animate={{ opacity: 1, width: "auto" }}
+                  exit={{ opacity: 0, width: 0 }}
+                  transition={{ duration: 0.2, ease: "easeInOut" }}
+                >
+                  <strong>Zuzu AI</strong>
+                  <span>自动化转换工作台</span>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
+
+          <button
+            type="button"
+            className={`ai-side-collapse${sideCollapsed ? " is-collapsed" : ""}`}
+            onClick={() => setSideCollapsed((value) => !value)}
+            aria-label={sideCollapsed ? "展开侧栏" : "折叠侧栏"}
+            title={sideCollapsed ? "展开侧栏" : "折叠侧栏"}
+          >
+            <Icon name="chevronLeft" />
+          </button>
         </div>
-        <div className="ai-header-actions">
-          {sessions.length > 0 ? (
-            <button
-              className="button button-muted button-with-icon"
-              type="button"
-              onClick={() => setShowHistory((v) => !v)}
-              title="历史会话"
+
+        <AnimatePresence>
+          {!sideCollapsed && (
+            <motion.div
+              key="sidebar-sections"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              style={{ display: "flex", flexDirection: "column", gap: "14px", minHeight: 0, flex: 1 }}
             >
-              <Icon name="folder" />
-              历史 ({sessions.length})
-            </button>
-          ) : null}
+              <button type="button" className="ai-side-new" onClick={startFreshChat}>
+                <Icon name="plus" />
+                新建任务
+              </button>
+
+              <nav className="ai-side-section">
+                <p className="ai-side-label">快捷工作流</p>
+                <ul className="ai-side-list">
+                  {WORKFLOWS.map((wf) => (
+                    <li key={wf.id}>
+                      <button type="button" className="ai-side-item" onClick={() => applyWorkflow(wf)}>
+                        <span className="ai-side-item-icon">
+                          <Icon name={wf.icon} />
+                        </span>
+                        <span className="ai-side-item-text">{wf.title}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </nav>
+
+              <div className="ai-side-section ai-side-history">
+                <p className="ai-side-label">
+                  历史会话
+                  {sessions.length > 0 ? <span className="ai-side-count">{sessions.length}</span> : null}
+                </p>
+                <ul className="ai-side-list ai-side-scroll">
+                  {sessionList.length === 0 ? (
+                    <li className="ai-side-empty">暂无历史，描述需求即可开始。</li>
+                  ) : (
+                    sessionList.map((s) => (
+                      <li
+                        key={s.signature}
+                        className={`ai-side-row ${s.signature === currentSession?.signature ? "active" : ""}`}
+                      >
+                        <button
+                          type="button"
+                          className="ai-side-item"
+                          onClick={() => selectExisting(s.signature)}
+                          title={s.signature}
+                        >
+                          <span className="ai-side-item-icon">
+                            <Icon name="folder" />
+                          </span>
+                          <span className="ai-side-item-text">{s.label}</span>
+                          <span className="ai-side-item-badge">{s.messages.length}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="ai-side-remove"
+                          onClick={() => removeSession(s.signature)}
+                          aria-label="删除会话"
+                          title="删除"
+                        >
+                          <Icon name="close" />
+                        </button>
+                      </li>
+                    ))
+                  )}
+                </ul>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+      </motion.aside>
+
+      <div className="ai-main">
+        <header className="ai-main-bar">
+          <div className="ai-main-bar-title">
+            {currentSession ? (
+              <>
+                <Icon name="folder" />
+                <span className="ai-main-bar-label" title={currentSession.signature}>
+                  {currentSession.label}
+                </span>
+                <span className="ai-main-bar-meta">{currentSession.messages.length} 步</span>
+              </>
+            ) : (
+              <>
+                <span className="ai-main-bar-label">工作台</span>
+                <span className="ai-main-bar-meta">用自然语言描述需求，AI 规划并执行转换</span>
+              </>
+            )}
+          </div>
           <button
-            className="button button-muted button-with-icon"
             type="button"
-            onClick={startFreshChat}
-            title="新对话"
+            className="ai-status"
+            onClick={settingsReady ? undefined : onOpenSettings}
+            title={settingsReady ? "LLM 已就绪" : "点击完成 LLM 设置"}
           >
-            <Icon name="plus" />
-            新对话
+            <span className={`ai-status-dot ${settingsReady ? "ok" : "warn"}`} />
+            {settingsReady ? "就绪" : "待配置"}
           </button>
-          <button
-            className="button button-muted button-with-icon"
-            type="button"
-            onClick={onOpenSettings}
-          >
-            <Icon name="settings" />
-            设置
-          </button>
+        </header>
+
+        {!settingsReady ? (
+          <div className="ai-banner">
+            {SETTINGS_INCOMPLETE}
+          </div>
+        ) : null}
+        {globalError ? <div className="ai-banner ai-banner-error">{globalError}</div> : null}
+
+        <div className="ai-stream" ref={scrollRef}>
+          {messages.length === 0 ? (
+            <Dashboard onPick={applyWorkflow} />
+          ) : (
+            <AnimatePresence initial={false}>
+              {messages.map((message) => (
+                <motion.div
+                  key={message.id}
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.2, ease: "easeOut" }}
+                >
+                  <MessageBubble
+                    message={message}
+                    sending={sending}
+                    onRun={() => handleRunPlan(message)}
+                    onRepair={() => handleRepair(message)}
+                    onReveal={handleReveal}
+                  />
+                </motion.div>
+              ))}
+            </AnimatePresence>
+          )}
         </div>
-      </header>
 
-      {showHistory ? (
-        <SessionPicker
-          sessions={sessionList}
-          currentSignature={currentSession?.signature ?? null}
-          onPick={(sig) => {
-            selectExisting(sig);
-            setShowHistory(false);
-          }}
-          onRemove={(sig) => removeSession(sig)}
-        />
-      ) : null}
+        <footer className="ai-dock">
+          <div className="ai-palette">
+            <div className="ai-palette-input">
+              <span className="ai-palette-caret" aria-hidden>
+                ›
+              </span>
+              <textarea
+                ref={inputRef}
+                className="ai-textarea"
+                placeholder="描述要自动化的转换，例如「把这个 mkv 压成 mp4」…"
+                value={input}
+                rows={1}
+                onChange={(event) => {
+                  setInput(event.target.value);
+                  growTextarea(event.target);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                    event.preventDefault();
+                    handleSend();
+                  }
+                }}
+              />
+            </div>
 
-      {currentSession ? (
-        <div className="ai-session-strip" title={currentSession.signature}>
-          <Icon name="folder" />
-          <span>当前会话：{currentSession.label}</span>
-          <span className="ai-session-meta">
-            · {currentSession.messages.length} 条消息
-          </span>
-        </div>
-      ) : null}
-
-      {!settingsReady ? (
-        <div className="ai-banner">
-          {SETTINGS_INCOMPLETE} <button type="button" onClick={onOpenSettings}>打开设置</button>
-        </div>
-      ) : null}
-      {globalError ? <div className="ai-banner ai-banner-error">{globalError}</div> : null}
-
-      <div className="ai-scroll" ref={scrollRef}>
-        {messages.length === 0 ? (
-          <EmptyHint />
-        ) : (
-          messages.map((message) => (
-            <MessageBubble
-              key={message.id}
-              message={message}
-              sending={sending}
-              onRun={() => handleRunPlan(message)}
-              onRepair={() => handleRepair(message)}
-              onReveal={handleReveal}
-            />
-          ))
-        )}
-      </div>
-
-      <footer className="ai-composer">
-        <div className="ai-command-palette">
-          <textarea
-            className="ai-textarea"
-            placeholder="Ask Zuzu to automate something..."
-            value={input}
-            rows={2}
-            onChange={(event) => setInput(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-                event.preventDefault();
-                handleSend();
-              }
-            }}
-          />
-          <div className="ai-detected-row" aria-label="自动识别的上下文">
-            <DetectedChips input={input} attachments={attachments} targetFormat={targetFormat} />
-            {attachments.length > 0 ? (
-              <div className="ai-chips">
+            {hasContext ? (
+              <div className="ai-palette-context">
+                <DetectedChips input={input} attachments={attachments} targetFormat={targetFormat} />
                 {attachments.map((attachment) => (
                   <span key={attachment.path} className="ai-chip">
                     <Icon name={attachment.isDirectory ? "openFolder" : "folder"} />
@@ -416,48 +590,82 @@ export function ZuzuAiPanel({ settings, onOpenSettings }: ZuzuAiPanelProps) {
                 ))}
               </div>
             ) : null}
-          </div>
-          <div className="ai-command-actions">
-            <div className="ai-attach-buttons">
-              <button
-                type="button"
-                className="ai-attach"
-                onClick={() => handleAttach(false)}
-                title="添加文件"
-                aria-label="添加文件"
-              >
-                <Icon name="attach" />
-              </button>
-              <button
-                type="button"
-                className="ai-attach"
-                onClick={() => handleAttach(true)}
-                title="添加文件夹（批量处理）"
-                aria-label="添加文件夹"
-              >
-                <Icon name="openFolder" />
+
+            <div className="ai-palette-bar">
+              <div className="ai-palette-tools">
+                <button
+                  type="button"
+                  className="ai-icon-btn"
+                  onClick={() => handleAttach(false)}
+                  title="添加文件"
+                  aria-label="添加文件"
+                >
+                  <Icon name="attach" />
+                </button>
+                <button
+                  type="button"
+                  className="ai-icon-btn"
+                  onClick={() => handleAttach(true)}
+                  title="添加文件夹（批量处理）"
+                  aria-label="添加文件夹"
+                >
+                  <Icon name="openFolder" />
+                </button>
+                <input
+                  className="ai-target"
+                  placeholder="目标格式（可选）"
+                  value={targetFormat}
+                  onChange={(event) => setTargetFormat(event.target.value)}
+                />
+              </div>
+              <button type="button" className="ai-send" onClick={handleSend} disabled={sending}>
+                {sending ? "规划中" : "运行"}
+                <Icon name="send" />
               </button>
             </div>
-            <input
-              className="ai-target"
-              placeholder="目标格式（可选）"
-              value={targetFormat}
-              onChange={(event) => setTargetFormat(event.target.value)}
-            />
-            <button
-              type="button"
-              className="button button-with-icon ai-send"
-              onClick={handleSend}
-              disabled={sending}
-            >
-              {sending ? "规划中" : "发送"}
-              <Icon name="send" />
-            </button>
           </div>
-        </div>
-        <p className="ai-hint">Ctrl/Cmd + Enter 发送 · 文件夹会按批量处理对待</p>
-      </footer>
+          <p className="ai-dock-hint">Ctrl / Cmd + Enter 运行 · 文件夹按批量处理对待</p>
+        </footer>
+      </div>
     </section>
+  );
+}
+
+function Dashboard({ onPick }: { onPick: (template: WorkflowTemplate) => void }) {
+  return (
+    <motion.div
+      className="ai-dash"
+      initial={{ opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.3, ease: "easeOut" }}
+    >
+      <div className="ai-dash-head">
+        <h1>要自动化什么？</h1>
+        <p>选择一个工作流，或直接在下方命令行描述你的需求。</p>
+      </div>
+      <div className="ai-dash-grid">
+        {WORKFLOWS.map((wf, i) => (
+          <motion.button
+            type="button"
+            key={wf.id}
+            className="ai-dash-card"
+            onClick={() => onPick(wf)}
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ delay: 0.04 * i, duration: 0.25, ease: "easeOut" }}
+          >
+            <span className="ai-dash-card-top">
+              <span className="ai-dash-card-icon">
+                <Icon name={wf.icon} />
+              </span>
+              <span className="ai-dash-card-title">{wf.title}</span>
+            </span>
+            <span className="ai-dash-card-hint">{wf.hint}</span>
+            <span className="ai-dash-card-cmd">{wf.prompt}</span>
+          </motion.button>
+        ))}
+      </div>
+    </motion.div>
   );
 }
 
@@ -470,81 +678,28 @@ function DetectedChips({
   attachments: AgentAttachment[];
   targetFormat: string;
 }) {
-  const chips = detectComposerContext(input, attachments, targetFormat);
+  const chips = detectComposerContext(input, attachments, targetFormat).filter((c) => c.active);
+  if (chips.length === 0) return null;
 
   return (
-    <div className="ai-detected-chips">
+    <>
       {chips.map((chip) => (
-        <span key={chip.label} className={`ai-detected-chip ${chip.active ? "active" : ""}`}>
+        <span key={chip.label} className="ai-detect active">
           <Icon name={chip.icon} />
           {chip.label}
         </span>
       ))}
-    </div>
+    </>
   );
 }
 
-function EmptyHint() {
-  return (
-    <div className="ai-empty">
-      <span className="ai-empty-glyph" aria-hidden>
-        <Icon name="spark" />
-      </span>
-      <h3>告诉 Zuzu 你想做什么</h3>
-      <ul>
-        <li>「把这个 mkv 转成 mp4，体积控制在 100MB 内」</li>
-        <li>「批量把这个文件夹里的 png 压缩成 webp」</li>
-        <li>「把这份 docx 文档导出为 markdown」</li>
-      </ul>
-    </div>
-  );
-}
-
-function SessionPicker({
-  sessions,
-  currentSignature,
-  onPick,
-  onRemove,
-}: {
-  sessions: Session[];
-  currentSignature: string | null;
-  onPick: (signature: string) => void;
-  onRemove: (signature: string) => void;
-}) {
-  if (sessions.length === 0) return null;
-  return (
-    <div className="ai-session-picker">
-      <header>历史会话</header>
-      <ul>
-        {sessions.map((s) => (
-          <li
-            key={s.signature}
-            className={s.signature === currentSignature ? "active" : undefined}
-          >
-            <button
-              type="button"
-              className="ai-session-item"
-              onClick={() => onPick(s.signature)}
-              title={s.signature}
-            >
-              <Icon name="folder" />
-              <span className="ai-session-label">{s.label}</span>
-              <span className="ai-session-count">{s.messages.length}</span>
-            </button>
-            <button
-              type="button"
-              className="ai-session-remove"
-              onClick={() => onRemove(s.signature)}
-              aria-label="删除会话"
-              title="删除"
-            >
-              <Icon name="close" />
-            </button>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
+function roleLabel(message: Message): string {
+  if (message.role === "user") {
+    return message.kind === "repair" ? "修复请求" : "请求";
+  }
+  if (message.kind === "execution") return "执行";
+  if (message.kind === "repair") return "修复";
+  return "规划";
 }
 
 function MessageBubble({
@@ -560,21 +715,25 @@ function MessageBubble({
   onRepair: () => void;
   onReveal: (output: ConversionOutput) => void;
 }) {
-  if (message.role === "user") {
+  const isUser = message.role === "user";
+  const markIcon = isUser ? "send" : "spark";
+
+  if (isUser) {
     return (
-      <article className="ai-message ai-message-user">
-        <div className="ai-message-body">
-          {message.kind === "repair" ? (
-            <p className="ai-message-meta ai-message-repair-tag">
-              <Icon name="spark" /> 让 AI 修复上一次失败
-            </p>
-          ) : null}
+      <article className="ai-entry ai-entry-user">
+        <div className="ai-entry-gutter">
+          <span className="ai-entry-mark">
+            <Icon name={markIcon} />
+          </span>
+        </div>
+        <div className="ai-entry-body">
+          <span className="ai-entry-role">{roleLabel(message)}</span>
           {message.text ? <p>{message.text}</p> : null}
           {message.targetFormat ? (
-            <p className="ai-message-meta">目标格式：{message.targetFormat}</p>
+            <span className="ai-entry-meta">目标格式 · {message.targetFormat}</span>
           ) : null}
           {message.attachments && message.attachments.length > 0 ? (
-            <ul className="ai-message-attachments">
+            <ul className="ai-entry-attachments">
               {message.attachments.map((a) => (
                 <li key={a.path}>
                   <Icon name={a.isDirectory ? "openFolder" : "folder"} />
@@ -588,36 +747,32 @@ function MessageBubble({
     );
   }
 
-  // assistant
+  // assistant — execution
   if (message.kind === "execution") {
     const detailsOpen = message.status === "running" || message.status === "pending";
 
     return (
-      <article className="ai-message ai-message-assistant">
-        <span className="ai-message-mark" aria-hidden>
-          <Icon name="spark" />
-        </span>
-        <div className="ai-message-body">
+      <article className="ai-entry ai-entry-ai">
+        <div className="ai-entry-gutter">
+          <span className="ai-entry-mark">
+            <Icon name="spark" />
+          </span>
+        </div>
+        <div className="ai-entry-body">
+          <span className="ai-entry-role">{roleLabel(message)}</span>
           <p>{message.text}</p>
           {message.status === "running" ? (
-            <div
-              className="plan-progress"
-              role="progressbar"
-              aria-busy="true"
-              aria-label="正在转换"
-            >
+            <div className="plan-progress" role="progressbar" aria-busy="true" aria-label="正在转换">
               <div className="plan-progress-track">
                 <div className="plan-progress-fill" />
               </div>
             </div>
           ) : null}
           {message.executionOutput || message.error || message.failureContext ? (
-            <details className="ai-message-fold" open={detailsOpen}>
+            <details className="ai-entry-fold" open={detailsOpen}>
               <summary>
-                <span>
-                  {message.status === "error" ? "查看失败详情" : "查看执行详情"}
-                </span>
-                <span className="ai-message-fold-hint">
+                <span>{message.status === "error" ? "查看失败详情" : "查看执行详情"}</span>
+                <span className="ai-entry-fold-hint">
                   {message.executionOutput
                     ? `${basename(message.executionOutput.outputPath) || "输出结果"}`
                     : message.failureContext
@@ -625,7 +780,7 @@ function MessageBubble({
                       : ""}
                 </span>
               </summary>
-              <div className="ai-message-fold-body">
+              <div className="ai-entry-fold-body">
                 {message.executionOutput ? (
                   <div className="plan-output">
                     <div>
@@ -651,9 +806,7 @@ function MessageBubble({
                     ) : null}
                   </div>
                 ) : null}
-                {message.error ? (
-                  <pre className="ai-message-error">{message.error}</pre>
-                ) : null}
+                {message.error ? <pre className="ai-entry-error">{message.error}</pre> : null}
                 {message.status === "error" && message.failureContext ? (
                   <div className="ai-repair-row">
                     <button
@@ -678,18 +831,16 @@ function MessageBubble({
     );
   }
 
-  // plan / repair (assistant)
+  // assistant — plan / repair
   return (
-    <article className="ai-message ai-message-assistant">
-      <span className="ai-message-mark" aria-hidden>
-        <Icon name="spark" />
-      </span>
-      <div className="ai-message-body">
-        {message.kind === "repair" ? (
-          <p className="ai-message-meta ai-message-repair-tag">
-            <Icon name="spark" /> 修复响应
-          </p>
-        ) : null}
+    <article className="ai-entry ai-entry-ai">
+      <div className="ai-entry-gutter">
+        <span className="ai-entry-mark">
+          <Icon name="spark" />
+        </span>
+      </div>
+      <div className="ai-entry-body">
+        <span className="ai-entry-role">{roleLabel(message)}</span>
         <p>{message.text}</p>
         {message.plan ? (
           <PlanCard
@@ -699,9 +850,7 @@ function MessageBubble({
             disabled={sending}
           />
         ) : null}
-        {message.error ? (
-          <pre className="ai-message-error">{message.error}</pre>
-        ) : null}
+        {message.error ? <pre className="ai-entry-error">{message.error}</pre> : null}
       </div>
     </article>
   );

@@ -1,7 +1,10 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState, useEffect } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import type { DragDropEvent } from "@tauri-apps/api/webview";
+import { AnimatePresence, LayoutGroup, motion } from "framer-motion";
 import { Icon } from "./Icon";
 import type {
   ConversionOutput,
@@ -37,6 +40,22 @@ type ConverterPanelProps = {
 
 type ConvertFileResponse = ConversionOutput;
 
+const panelStaggerContainer = {
+  hidden: {},
+  visible: {
+    transition: { staggerChildren: 0.06, delayChildren: 0.12 },
+  },
+};
+
+const panelStaggerItem = {
+  hidden: { opacity: 0, y: 12 },
+  visible: {
+    opacity: 1,
+    y: 0,
+    transition: { type: "spring" as const, stiffness: 450, damping: 30 },
+  },
+};
+
 export function ConverterPanel({
   tool,
   selectedFile,
@@ -68,19 +87,62 @@ export function ConverterPanel({
     [selectedFile, selectedFormat, outputDir],
   );
 
-  function handleDrop(event: React.DragEvent<HTMLButtonElement>) {
-    event.preventDefault();
-    const file = event.dataTransfer.files.item(0);
-    const path = getTauriFilePath(file);
+  // ── Tauri 2 native drag-drop ──
+  // Tauri 2 intercepts all OS-level drag-drop via onDragDropEvent.
+  // HTML5 drag events (onDragOver / onDrop) do NOT fire in the webview
+  // when dragDropEnabled is true (the default).  We must use the
+  // native event + hit-test the drop-area element rect for targeting.
+  const dropAreaElRef = useRef<HTMLElement | null>(null);
+  const [isDragOverArea, setIsDragOverArea] = useState(false);
 
-    if (!file || !path) {
-      onStatusChange("error");
-      onMessageChange("没有拿到文件路径。请在 Tauri 窗口中拖入本地文件。");
-      return;
-    }
-
-    applySelectedFile({ path, name: file.name });
+  /** Convert physical coordinates to CSS-pixel coordinates for hit-testing. */
+  function physicalToCss(physical: { x: number; y: number }) {
+    const dpr = window.devicePixelRatio || 1;
+    return { x: physical.x / dpr, y: physical.y / dpr };
   }
+
+  function hitTestDropArea(pos: { x: number; y: number }): boolean {
+    const el = dropAreaElRef.current;
+    if (!el) return false;
+    const rect = el.getBoundingClientRect();
+    return pos.x >= rect.left && pos.x <= rect.right && pos.y >= rect.top && pos.y <= rect.bottom;
+  }
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    getCurrentWebview().onDragDropEvent((event: DragDropEvent) => {
+      const { payload } = event;
+      const cssPos = physicalToCss(payload.position);
+
+      switch (payload.type) {
+        case "enter":
+          setIsDragOverArea(hitTestDropArea(cssPos));
+          break;
+        case "over":
+          setIsDragOverArea(hitTestDropArea(cssPos));
+          break;
+        case "leave":
+          setIsDragOverArea(false);
+          break;
+        case "drop": {
+          setIsDragOverArea(false);
+          if (hitTestDropArea(cssPos) && payload.paths.length > 0) {
+            const path = payload.paths[0];
+            if (convertMode === "single") {
+              applySelectedFile({ path, name: basename(path) });
+            } else {
+              setBatchDir(path);
+              setPreviewResult(null);
+              onStatusChange("ready");
+              onMessageChange(`已选择文件夹：${basename(path)}`);
+            }
+          }
+          break;
+        }
+      }
+    }).then((fn) => { unlisten = fn; });
+    return () => { unlisten?.(); };
+  }, [convertMode]);
 
   function applySelectedFile(file: SelectedFile) {
     onFileSelected(file);
@@ -303,31 +365,47 @@ export function ConverterPanel({
 
   return (
     <>
-      <section className="main-panel" aria-label={tool.title}>
-        <PanelTitle tool={tool} />
+      <motion.section
+        className="main-panel"
+        aria-label={tool.title}
+        variants={panelStaggerContainer}
+        initial="hidden"
+        animate="visible"
+      >
+        <motion.div variants={panelStaggerItem}>
+          <PanelTitle tool={tool} />
+        </motion.div>
         {convertMode === "single" ? (
           <>
-            <DropArea
-              selectedFile={selectedFile}
-              status={status}
-              onDrop={handleDrop}
-              onBrowse={handleBrowseFile}
-            />
-            <FormatStrip
-              formats={tool.formats}
-              selectedFormat={selectedFormat}
-              onSelectFormat={setSelectedFormat}
-            />
-            <ConversionFields
-              formats={tool.formats}
-              inputFormat={inputFormat}
-              selectedFormat={selectedFormat}
-              outputPath={outputPathDisplay}
-              onInputFormatChange={setInputFormat}
-              onOutputFormatChange={setSelectedFormat}
-              onBrowseOutputDir={handleBrowseOutputDir}
-            />
-            <footer className="actions actions-split">
+            <motion.div variants={panelStaggerItem}>
+              <DropArea
+                selectedFile={selectedFile}
+                status={status}
+                isDragOver={isDragOverArea}
+                setRef={(el) => { dropAreaElRef.current = el; }}
+                onBrowse={handleBrowseFile}
+              />
+            </motion.div>
+            <motion.div variants={panelStaggerItem}>
+              <FormatStrip
+                formats={tool.formats}
+                selectedFormat={selectedFormat}
+                onSelectFormat={setSelectedFormat}
+              />
+            </motion.div>
+            <motion.div variants={panelStaggerItem}>
+              <ConversionFields
+                formats={tool.formats}
+                inputFormat={inputFormat}
+                selectedFormat={selectedFormat}
+                outputPath={outputPathDisplay}
+                onInputFormatChange={setInputFormat}
+                onOutputFormatChange={setSelectedFormat}
+                onBrowseOutputDir={handleBrowseOutputDir}
+              />
+            </motion.div>
+            <motion.div variants={panelStaggerItem}>
+              <footer className="actions actions-split">
               <button
                 className="button button-muted button-with-icon"
                 type="button"
@@ -356,29 +434,38 @@ export function ConverterPanel({
                 <Icon name="play" />
               </button>
             </footer>
+            </motion.div>
           </>
         ) : (
           <>
-            <DropArea
-              selectedFile={batchDir ? { path: batchDir, name: basename(batchDir) } : null}
-              status={status}
-              onDrop={() => {}}
-              onBrowse={handleBrowseBatchDir}
-              isDirectory
-            />
-            <FormatStrip
-              formats={tool.formats}
-              selectedFormat={sourceFormat}
-              onSelectFormat={setSourceFormat}
-              label="源格式"
-            />
-            <FormatStrip
-              formats={tool.formats}
-              selectedFormat={selectedFormat}
-              onSelectFormat={setSelectedFormat}
-              label="目标格式"
-            />
-            <footer className="actions actions-split">
+            <motion.div variants={panelStaggerItem}>
+              <DropArea
+                selectedFile={batchDir ? { path: batchDir, name: basename(batchDir) } : null}
+                status={status}
+                isDragOver={isDragOverArea}
+                setRef={(el) => { dropAreaElRef.current = el; }}
+                onBrowse={handleBrowseBatchDir}
+                isDirectory
+              />
+            </motion.div>
+            <motion.div variants={panelStaggerItem}>
+              <FormatStrip
+                formats={tool.formats}
+                selectedFormat={sourceFormat}
+                onSelectFormat={setSourceFormat}
+                label="源格式"
+              />
+            </motion.div>
+            <motion.div variants={panelStaggerItem}>
+              <FormatStrip
+                formats={tool.formats}
+                selectedFormat={selectedFormat}
+                onSelectFormat={setSelectedFormat}
+                label="目标格式"
+              />
+            </motion.div>
+            <motion.div variants={panelStaggerItem}>
+              <footer className="actions actions-split">
               <button
                 className="button button-muted button-with-icon"
                 type="button"
@@ -407,11 +494,17 @@ export function ConverterPanel({
                 预览
               </button>
             </footer>
+            </motion.div>
           </>
         )}
-      </section>
-      <StatusPanel
-        tool={tool}
+      </motion.section>
+      <motion.div
+        initial={{ opacity: 0, y: 12 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.28, delay: 0.35, ease: "easeOut" }}
+      >
+        <StatusPanel
+          tool={tool}
         status={status}
         message={message}
         output={lastOutput}
@@ -419,28 +512,31 @@ export function ConverterPanel({
         sourceFormat={selectedFile ? fileExtension(selectedFile.name) : null}
         targetFormat={selectedFormat}
         logs={logBuffer}
-        onReveal={handleReveal}
-      />
-      {showConfirmModal && previewResult && (
-        <ConfirmModal
-          previewResult={previewResult}
-          onConfirm={handleBatchConvert}
-          onCancel={() => setShowConfirmModal(false)}
+          onReveal={handleReveal}
         />
-      )}
-      {batchProgress && (
-        <BatchProgressOverlay
-          progress={batchProgress}
-          onReveal={handleRevealBatch}
-        />
-      )}
-      {batchResults && (
-        <BatchResultsOverlay
-          results={batchResults}
-          onReveal={handleRevealBatch}
-          onClose={() => setBatchResults(null)}
-        />
-      )}
+      </motion.div>
+      <AnimatePresence>
+        {showConfirmModal && previewResult && (
+          <ConfirmModal
+            previewResult={previewResult}
+            onConfirm={handleBatchConvert}
+            onCancel={() => setShowConfirmModal(false)}
+          />
+        )}
+        {batchProgress && (
+          <BatchProgressOverlay
+            progress={batchProgress}
+            onReveal={handleRevealBatch}
+          />
+        )}
+        {batchResults && (
+          <BatchResultsOverlay
+            results={batchResults}
+            onReveal={handleRevealBatch}
+            onClose={() => setBatchResults(null)}
+          />
+        )}
+      </AnimatePresence>
     </>
   );
 }
@@ -469,9 +565,15 @@ function ModeToggleInline({ convertMode, onModeChange }: { convertMode: ConvertM
 function PanelTitle({ tool }: { tool: ToolItem }) {
   return (
     <div className="panel-title">
-      <div className="panel-icon">
+      <motion.div
+        className="panel-icon"
+        key={tool.id}
+        initial={{ scale: 0.6, opacity: 0 }}
+        animate={{ scale: 1, opacity: 1 }}
+        transition={{ type: "spring" as const, stiffness: 400, damping: 20 }}
+      >
         <Icon name={tool.id} />
-      </div>
+      </motion.div>
       <div>
         <h2>{tool.title}</h2>
         <p>{tool.description}</p>
@@ -483,30 +585,51 @@ function PanelTitle({ tool }: { tool: ToolItem }) {
 function DropArea({
   selectedFile,
   status,
-  onDrop,
+  isDragOver,
+  setRef,
   onBrowse,
   isDirectory = false,
 }: {
   selectedFile: SelectedFile | null;
   status: ConvertStatus;
-  onDrop: (event: React.DragEvent<HTMLButtonElement>) => void;
+  isDragOver: boolean;
+  setRef: (el: HTMLElement | null) => void;
   onBrowse: () => void;
   isDirectory?: boolean;
 }) {
+  const cls = [
+    "drop-area",
+    status === "ready" || status === "success" ? "has-file" : "",
+    isDragOver ? "dragover" : "",
+    status === "success" ? "success" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   return (
-    <button
-      className={status === "ready" || status === "success" ? "drop-area has-file" : "drop-area"}
+    <motion.button
+      ref={setRef}
+      className={cls}
       onClick={onBrowse}
-      onDragOver={(event) => event.preventDefault()}
-      onDrop={onDrop}
       type="button"
+      animate={isDragOver ? "dragover" : "idle"}
+      variants={{
+        idle: { scale: 1 },
+        dragover: { scale: 1.02, transition: { type: "spring" as const, stiffness: 450, damping: 25 } },
+      }}
     >
-      <span className="drop-glyph">
+      <motion.span
+        className="drop-glyph"
+        key={selectedFile ? selectedFile.path : "empty"}
+        initial={{ scale: 0.5, opacity: 0 }}
+        animate={{ scale: 1, opacity: 1 }}
+        transition={{ type: "spring" as const, stiffness: 500, damping: 20 }}
+      >
         <Icon name="folder" />
-      </span>
+      </motion.span>
       <strong>{selectedFile ? selectedFile.name : isDirectory ? "拖入文件夹或点击选择" : "拖入文件或点击选择"}</strong>
       <span>{selectedFile ? selectedFile.path : isDirectory ? "支持从文件管理器拖入文件夹，或点击此区域浏览" : "支持从文件管理器拖入，或点击此区域浏览"}</span>
-    </button>
+    </motion.button>
   );
 }
 
@@ -522,18 +645,33 @@ function FormatStrip({
   label?: string;
 }) {
   return (
-    <div className="format-strip" aria-label={label ?? "格式选择"}>
-      {formats.map((format) => (
-        <button
-          key={format}
-          className={format === selectedFormat ? "format-chip selected" : "format-chip"}
-          onClick={() => onSelectFormat(format)}
-          type="button"
-        >
-          {format}
-        </button>
-      ))}
-    </div>
+    <LayoutGroup>
+      <div className="format-strip" aria-label={label ?? "格式选择"}>
+        {formats.map((format, i) => {
+          const isSelected = format === selectedFormat;
+          return (
+            <motion.button
+              key={format}
+              className={isSelected ? "format-chip selected" : "format-chip"}
+              onClick={() => onSelectFormat(format)}
+              type="button"
+              style={{ animationDelay: `${i * 40}ms` }}
+              whileHover={{ scale: 1.05 }}
+              whileTap={{ scale: 0.95 }}
+            >
+              {isSelected && (
+                <motion.div
+                  layoutId="format-chip-pill"
+                  className="format-chip-pill-bg"
+                  transition={{ type: "spring", stiffness: 550, damping: 35 }}
+                />
+              )}
+              <span className="format-chip-text">{format}</span>
+            </motion.button>
+          );
+        })}
+      </div>
+    </LayoutGroup>
   );
 }
 
@@ -767,8 +905,25 @@ function ConfirmModal({
   const checkedSize = checkedFiles.reduce((sum, f) => sum + f.sizeBytes, 0);
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label="批量转换确认" style={{ width: "min(600px, 100%)" }}>
+    <motion.div
+      className="modal-backdrop"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.15 }}
+      onMouseDown={(e) => e.target === e.currentTarget && onCancel()}
+    >
+      <motion.div
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="批量转换确认"
+        style={{ width: "min(600px, 100%)" }}
+        initial={{ opacity: 0, scale: 0.95, y: 8 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.95, y: 8 }}
+        transition={{ duration: 0.2, ease: "easeOut" }}
+      >
         <header className="modal-head">
           <h2>批量转换确认</h2>
           <button className="modal-close" type="button" aria-label="关闭" onClick={onCancel}>
@@ -853,8 +1008,8 @@ function ConfirmModal({
             确认开始转换 ({checkedCount})
           </button>
         </footer>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }
 
@@ -869,8 +1024,23 @@ function BatchProgressOverlay({
   const done = progress.stage === "done";
 
   return (
-    <div className="modal-backdrop">
-      <div className="modal" role="dialog" aria-modal="true" aria-label="批量转换进度">
+    <motion.div
+      className="modal-backdrop"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.15 }}
+    >
+      <motion.div
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="批量转换进度"
+        initial={{ opacity: 0, scale: 0.95, y: 8 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.95, y: 8 }}
+        transition={{ duration: 0.2, ease: "easeOut" }}
+      >
         <header className="modal-head">
           <h2>{done ? "批量转换完成" : "批量转换中"}</h2>
         </header>
@@ -906,8 +1076,8 @@ function BatchProgressOverlay({
             </div>
           )}
         </div>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }
 
@@ -924,8 +1094,24 @@ function BatchResultsOverlay({
   const failCount = results.filter((r) => !r.success).length;
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label="批量转换结果">
+    <motion.div
+      className="modal-backdrop"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.15 }}
+      onMouseDown={(e) => e.target === e.currentTarget && onClose()}
+    >
+      <motion.div
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="批量转换结果"
+        initial={{ opacity: 0, scale: 0.95, y: 8 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.95, y: 8 }}
+        transition={{ duration: 0.2, ease: "easeOut" }}
+      >
         <header className="modal-head">
           <h2>转换结果</h2>
           <button className="modal-close" type="button" aria-label="关闭" onClick={onClose}>
@@ -956,8 +1142,8 @@ function BatchResultsOverlay({
             打开输出文件夹
           </button>
         </footer>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }
 
@@ -966,18 +1152,6 @@ function formatLogTime(ms: number): string {
   const m = Math.floor(s / 60);
   const sec = s % 60;
   return `${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
-}
-
-function getTauriFilePath(file: File | null): string | null {
-  if (!file) {
-    return null;
-  }
-
-  return (
-    (file as File & { path?: string }).path ??
-    (file as File & { webkitRelativePath?: string }).webkitRelativePath ??
-    null
-  );
 }
 
 function buildOutputPath(inputPath: string, format: string, outputDir: string | null): string {

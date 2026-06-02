@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { AnimatePresence, motion } from "framer-motion";
 import { AppRail } from "./components/AppRail";
 import { ConverterPanel } from "./components/ConverterPanel";
 import { PageHeader } from "./components/PageHeader";
@@ -19,6 +20,20 @@ import "./App.css";
 
 const THEME_KEY = "zuzubunny:theme";
 
+const VIEW_ORDER: AppView[] = ["home", "video", "image", "document", "archive"];
+
+const pageVariants = {
+  enter: (dir: number) => ({
+    x: dir === 0 ? 0 : dir > 0 ? 32 : -32,
+    opacity: 0,
+  }),
+  center: { x: 0, opacity: 1 },
+  exit: (dir: number) => ({
+    x: dir === 0 ? 0 : dir > 0 ? -32 : 32,
+    opacity: 0,
+  }),
+};
+
 function saveTheme(theme: "light" | "dark") {
   try { localStorage.setItem(THEME_KEY, theme); } catch { /* noop */ }
 }
@@ -33,6 +48,7 @@ function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const { settings, update, reset } = useAgentSettings();
+  const prevViewRef = useRef<AppView>("home");
 
   useEffect(() => {
     invoke<string>("get_initial_theme").then((t) => {
@@ -85,6 +101,7 @@ function App() {
   );
 
   function handleSelectView(nextView: AppView) {
+    prevViewRef.current = view;
     setView(nextView);
     if (nextView !== "home") {
       setSelectedTool(nextView);
@@ -99,6 +116,13 @@ function App() {
     setSettingsOpen(true);
   }
 
+  const currIdx = VIEW_ORDER.indexOf(view);
+  const prevIdx =
+    prevViewRef.current === view
+      ? currIdx
+      : VIEW_ORDER.indexOf(prevViewRef.current);
+  const direction = currIdx > prevIdx ? 1 : currIdx < prevIdx ? -1 : 0;
+
   return (
     <main className="app-shell">
       <AppRail
@@ -108,27 +132,49 @@ function App() {
         onOpenSettings={openSettingsAi}
       />
       <section className="workspace">
-        {view === "home" ? (
-          <ZuzuAiPanel
-            settings={settings}
-            onOpenSettings={openSettingsAi}
-          />
-        ) : (
-          <>
-            <PageHeader />
-            <ConverterPanel
-              tool={tool}
-              selectedFile={selectedFile}
-              status={status}
-              message={message}
-              lastOutput={lastOutput}
-              onFileSelected={setSelectedFile}
-              onStatusChange={setStatus}
-              onMessageChange={setMessage}
-              onOutput={setLastOutput}
-            />
-          </>
-        )}
+        <AnimatePresence mode="wait" custom={direction}>
+          {view === "home" ? (
+            <motion.div
+              key="home"
+              custom={direction}
+              variants={pageVariants}
+              initial="enter"
+              animate="center"
+              exit="exit"
+              transition={{ duration: 0.25, ease: [0.25, 0.1, 0.25, 1] }}
+              style={{ display: "flex", flexDirection: "column", minHeight: 0 }}
+            >
+              <ZuzuAiPanel
+                settings={settings}
+                onOpenSettings={openSettingsAi}
+              />
+            </motion.div>
+          ) : (
+            <motion.div
+              key={view}
+              custom={direction}
+              variants={pageVariants}
+              initial="enter"
+              animate="center"
+              exit="exit"
+              transition={{ duration: 0.25, ease: [0.25, 0.1, 0.25, 1] }}
+              style={{ display: "flex", flexDirection: "column", minHeight: 0 }}
+            >
+              <PageHeader />
+              <ConverterPanel
+                tool={tool}
+                selectedFile={selectedFile}
+                status={status}
+                message={message}
+                lastOutput={lastOutput}
+                onFileSelected={setSelectedFile}
+                onStatusChange={setStatus}
+                onMessageChange={setMessage}
+                onOutput={setLastOutput}
+              />
+            </motion.div>
+          )}
+        </AnimatePresence>
       </section>
       <SettingsModal
         open={settingsOpen}
