@@ -8,7 +8,8 @@ pub mod mcp;
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use agent::{
-    client::ChatMessage, AgentError, AgentPlan, AgentRequest, AgentSettings, ExecutionFailure,
+    AgentChatResult, AgentError, AgentPlan, AgentSettings,
+    AgentSession, AgentSessionSummary, AgentStreamEvent,
     RepairResponse,
 };
 use converter::{
@@ -105,96 +106,82 @@ async fn convert_batch(
         })
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AgentPlanArgs {
-    request: AgentRequest,
-    settings: AgentSettings,
-    /// 同一会话的历史轮次（system 之外的 user/assistant 对）。可选。
-    #[serde(default)]
-    history: Vec<ChatMessage>,
+// ── 新的 Agent 命令 ──────────────────────────────────────────────────
+
+/// 创建新 Agent Session。
+#[tauri::command]
+fn agent_create_session() -> Result<AgentSession, AgentError> {
+    agent::agent_create_session()
 }
 
+/// 获取 Session 详情。
+#[tauri::command]
+fn agent_get_session(session_id: String) -> Result<AgentSession, AgentError> {
+    agent::agent_get_session(session_id)
+}
+
+/// 列出所有 Session。
+#[tauri::command]
+fn agent_list_sessions() -> Result<Vec<AgentSessionSummary>, AgentError> {
+    agent::agent_list_sessions()
+}
+
+/// 删除 Session。
+#[tauri::command]
+fn agent_delete_session(session_id: String) -> Result<(), AgentError> {
+    agent::agent_delete_session(session_id)
+}
+
+/// 统一的 Agent 聊天入口（流式）。
+#[tauri::command]
+async fn agent_chat(
+    app: tauri::AppHandle,
+    session_id: String,
+    message: String,
+    attachments: Vec<PathBuf>,
+    target_format: Option<String>,
+    settings: AgentSettings,
+    on_event: Channel<AgentStreamEvent>,
+    plugin_manager: State<'_, Arc<PluginManager>>,
+) -> Result<AgentChatResult, AgentError> {
+    agent::agent_chat(app, session_id, message, attachments, target_format, settings, on_event, plugin_manager).await
+}
+
+// ── 旧的 Agent 命令（向后兼容） ───────────────────────────────────────
+
+/// 旧接口：agent_plan。
 #[tauri::command]
 async fn agent_plan(
     app: tauri::AppHandle,
-    args: AgentPlanArgs,
+    args: agent::AgentPlanArgs,
     plugin_manager: State<'_, Arc<PluginManager>>,
 ) -> Result<AgentPlan, AgentError> {
-    let ctx = ConverterContext::from_app(&app).map_err(AgentError::from)?
-        .with_plugins(plugin_manager.plugins_root().to_path_buf());
-    let available_plugins: Vec<String> = plugin_manager
-        .all_statuses()
-        .into_iter()
-        .filter(|p| p.is_installed())
-        .map(|p| p.tool)
-        .collect();
-    let plugin_refs: Vec<&str> = available_plugins.iter().map(String::as_str).collect();
-    let allowed_tools = agent::build_allowed_tools(&plugin_refs);
-    agent::plan_with_history(&ctx, &args.request, &args.settings, &args.history, &allowed_tools).await
+    agent::agent_plan_fn(app, args, plugin_manager).await
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AgentExecuteArgs {
-    plan: AgentPlan,
-}
-
+/// 旧接口：agent_execute。
 #[tauri::command]
 fn agent_execute(
     app: tauri::AppHandle,
-    args: AgentExecuteArgs,
+    args: agent::AgentExecuteArgs,
     on_progress: Channel<ProgressUpdate>,
     plugin_manager: State<'_, Arc<PluginManager>>,
 ) -> Result<ConversionOutput, AgentError> {
-    let ctx = ConverterContext::from_app(&app).map_err(AgentError::from)?
-        .with_plugins(plugin_manager.plugins_root().to_path_buf());
-    let reporter = FnReporter(move |update: ProgressUpdate| {
-        let _ = on_progress.send(update);
-    });
-    agent::execute_plan(&ctx, &args.plan, &reporter)
+    agent::agent_execute_fn(app, args, on_progress, plugin_manager)
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AgentRepairArgs {
-    request: AgentRequest,
-    failure: ExecutionFailure,
-    settings: AgentSettings,
-    #[serde(default)]
-    history: Vec<ChatMessage>,
-}
-
+/// 旧接口：agent_repair。
 #[tauri::command]
 async fn agent_repair(
     app: tauri::AppHandle,
-    args: AgentRepairArgs,
+    args: agent::AgentRepairArgs,
     plugin_manager: State<'_, Arc<PluginManager>>,
 ) -> Result<RepairResponse, AgentError> {
-    let ctx = ConverterContext::from_app(&app).map_err(AgentError::from)?
-        .with_plugins(plugin_manager.plugins_root().to_path_buf());
-    let available_plugins: Vec<String> = plugin_manager
-        .all_statuses()
-        .into_iter()
-        .filter(|p| p.is_installed())
-        .map(|p| p.tool)
-        .collect();
-    let plugin_refs: Vec<&str> = available_plugins.iter().map(String::as_str).collect();
-    let allowed_tools = agent::build_allowed_tools(&plugin_refs);
-    agent::repair(
-        &ctx,
-        &args.request,
-        &args.failure,
-        &args.settings,
-        &args.history,
-        &allowed_tools,
-    )
-    .await
+    agent::agent_repair_fn(app, args, plugin_manager).await
 }
 
 // ── 插件管理命令 ──
 
-/// 获取所有插件及其状态。
 #[tauri::command]
 fn get_plugins(plugin_manager: State<'_, Arc<PluginManager>>) -> Vec<PluginInfo> {
     plugin_manager.all_statuses()
@@ -206,7 +193,6 @@ struct InstallPluginArgs {
     zip_path: String,
 }
 
-/// 通过 ZIP 文件安装一个插件。
 #[tauri::command]
 fn install_plugin(
     app: tauri::AppHandle,
@@ -223,7 +209,6 @@ struct UninstallPluginArgs {
     tool: String,
 }
 
-/// 卸载一个插件。
 #[tauri::command]
 fn uninstall_plugin(
     args: UninstallPluginArgs,
@@ -310,9 +295,17 @@ pub fn run() {
             convert_file,
             preview_batch,
             convert_batch,
+            // 新的 Agent 命令
+            agent_create_session,
+            agent_get_session,
+            agent_list_sessions,
+            agent_delete_session,
+            agent_chat,
+            // 旧的 Agent 命令（向后兼容）
             agent_plan,
             agent_execute,
             agent_repair,
+            // 插件管理
             get_plugins,
             install_plugin,
             uninstall_plugin,

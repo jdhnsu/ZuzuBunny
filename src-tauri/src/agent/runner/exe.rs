@@ -1,10 +1,12 @@
 use std::time::Instant;
 
+use std::path::PathBuf;
+
 use crate::converter::{
     run_tool_with_progress, ConversionOutput, ConverterContext, ProgressReporter, ProgressUpdate,
 };
 
-use super::{validate_args, AgentError, AgentPlan, AgentResult, resolve_output_path, ToolRunner};
+use super::{validate_args, AgentError, AgentPlan, ToolRunner};
 
 #[derive(Default)]
 pub struct ExeRunner;
@@ -19,7 +21,7 @@ impl ToolRunner for ExeRunner {
         ctx: &ConverterContext,
         plan: &AgentPlan,
         progress: &dyn ProgressReporter,
-    ) -> AgentResult<ConversionOutput> {
+    ) -> Result<ConversionOutput, AgentError> {
         validate_args(&plan.executable_args)?;
         let tool_rel = tool_relative_path(&plan.selected_tool).ok_or_else(|| AgentError::UnsupportedTool {
             tool: plan.selected_tool.clone(),
@@ -42,10 +44,24 @@ impl ToolRunner for ExeRunner {
             },
         )?;
         output.duration_ms = started.elapsed().as_millis();
-        output.output_path = resolve_output_path(plan);
+        output.output_path = resolve_exe_output(plan);
         progress.report(ProgressUpdate::finishing("完成"));
         Ok(output)
     }
+}
+
+/// 解析 exe 工具的输出路径。
+fn resolve_exe_output(plan: &AgentPlan) -> PathBuf {
+    let trimmed = plan.output_path.trim();
+    if !trimmed.is_empty() {
+        return PathBuf::from(trimmed);
+    }
+    plan.executable_args
+        .iter()
+        .rev()
+        .find(|arg| !arg.starts_with('-') && arg.contains('.'))
+        .map(PathBuf::from)
+        .unwrap_or_default()
 }
 
 /// 把工具名映射到 `resources/` 下的相对路径。

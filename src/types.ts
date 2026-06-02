@@ -228,3 +228,50 @@ export type Session = {
 export const SESSION_TURN_LIMIT = 12;
 /** 最多保留 N 个会话；超出走 LRU 淘汰 lastUsedAt 最旧的。 */
 export const SESSION_COUNT_LIMIT = 50;
+
+// ── 新 Agent Loop 类型（与 Rust agent::types 对齐） ──────────────
+
+/** agent_list_sessions 返回的会话摘要（与 Rust AgentSessionSummary 对齐 camelCase） */
+export type AgentSessionSummary = {
+  id: string;
+  title: string;
+  fileCount: number;
+  messageCount: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+/** 从 Rust `agent_chat` 返回的会话摘要 */
+export type AgentSession = {
+  id: string;
+  messages: { role: "system" | "user" | "assistant" | "tool"; content: string }[];
+  workspacePath: string;
+  attachedFiles: {
+    id: string;
+    path: string;
+    summary: string | null;
+    sizeBytes: number;
+  }[];
+  createdAt: string;
+  updatedAt: string;
+};
+
+/** 流式事件，与 Rust `AgentStreamEvent` 对齐 */
+export type AgentStreamEvent =
+  | { kind: "thinking"; data: string }
+  | { kind: "action"; data: { thought: string; tool: string; input: unknown } }
+  | { kind: "toolStart"; data: { tool: string } }
+  | { kind: "toolProgress"; data: { percent: number; message: string } }
+  | { kind: "toolEnd"; data: { success: boolean; output: string; error: string | null } }
+  | { kind: "summary"; data: string }
+  | { kind: "error"; data: { message: string } }
+  | { kind: "done"; data: { sessionId: string } };
+
+/** agent_chat 最终返回 */
+export type AgentChatResult = {
+  sessionId: string;
+  summary: string;
+  totalSteps: number;
+  allSuccess: boolean;
+  outputs: string[];
+};

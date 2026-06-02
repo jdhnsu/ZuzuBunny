@@ -10,7 +10,7 @@ use crate::converter::{
     ConversionResult, Converter, ConverterContext, ProgressReporter, ProgressUpdate,
 };
 
-use super::{validate_args, AgentError, AgentPlan, AgentResult, resolve_output_path};
+use super::{validate_args, AgentError, AgentPlan};
 
 pub mod exe;
 
@@ -22,7 +22,7 @@ pub trait ToolRunner: Send + Sync {
         ctx: &ConverterContext,
         plan: &AgentPlan,
         progress: &dyn ProgressReporter,
-    ) -> AgentResult<ConversionOutput>;
+    ) -> Result<ConversionOutput, AgentError>;
 }
 
 pub struct RunnerRegistry {
@@ -47,7 +47,7 @@ impl RunnerRegistry {
         ctx: &ConverterContext,
         plan: &AgentPlan,
         progress: &dyn ProgressReporter,
-    ) -> AgentResult<ConversionOutput> {
+    ) -> Result<ConversionOutput, AgentError> {
         let runner = self
             .runners
             .iter()
@@ -71,7 +71,7 @@ impl ToolRunner for ArchiveRunner {
         ctx: &ConverterContext,
         plan: &AgentPlan,
         progress: &dyn ProgressReporter,
-    ) -> AgentResult<ConversionOutput> {
+    ) -> Result<ConversionOutput, AgentError> {
         validate_args(&plan.executable_args)?;
         let invocation = parse_archive_invocation(&plan.executable_args)?;
         progress.report(ProgressUpdate::starting(format!(
@@ -90,7 +90,7 @@ impl ToolRunner for ArchiveRunner {
 
         let mut output = ArchiveConverter.convert(ctx, &request, progress)?;
         output.duration_ms = started.elapsed().as_millis();
-        output.output_path = resolve_output_path(plan);
+        output.output_path = resolve_archive_output(plan);
         drop(staging_guard);
 
         progress.report(ProgressUpdate::finishing("完成"));
@@ -244,6 +244,21 @@ impl Drop for TempRoot {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
     }
+}
+
+/// 解析归档输出路径（从 AgentPlan 中提取）。
+fn resolve_archive_output(plan: &AgentPlan) -> PathBuf {
+    let trimmed = plan.output_path.trim();
+    if !trimmed.is_empty() {
+        return PathBuf::from(trimmed);
+    }
+    // 退化为 executable_args 的最后一个位置参数
+    plan.executable_args
+        .iter()
+        .rev()
+        .find(|arg| !arg.starts_with('-'))
+        .map(PathBuf::from)
+        .unwrap_or_default()
 }
 
 fn io_error(message: impl Into<String>) -> ConversionError {
