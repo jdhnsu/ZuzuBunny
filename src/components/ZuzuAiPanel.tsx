@@ -92,8 +92,17 @@ export function ZuzuAiPanel({ settings, onOpenSettings }: ZuzuAiPanelProps) {
   const [sending, setSending] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
   const [sideCollapsed, setSideCollapsed] = useState(false);
+  const [winWidth, setWinWidth] = useState(window.innerWidth);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    const onResize = () => setWinWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const expandedSideWidth = winWidth <= 900 ? 180 : winWidth <= 1100 ? 210 : 244;
 
   const messages = currentSession?.messages ?? [];
 
@@ -358,17 +367,35 @@ export function ZuzuAiPanel({ settings, onOpenSettings }: ZuzuAiPanelProps) {
   const hasContext = attachments.length > 0 || input.trim().length > 0 || targetFormat.trim().length > 0;
 
   return (
-    <section className={`ai-workspace ${sideCollapsed ? "ai-workspace-side-collapsed" : ""}`} aria-label="Zuzu AI">
-      <aside className={`ai-side ${sideCollapsed ? "is-collapsed" : ""}`}>
+    <section className="ai-workspace" aria-label="Zuzu AI">
+      <motion.aside
+        className="ai-side"
+        animate={{
+          width: sideCollapsed ? 58 : expandedSideWidth,
+          paddingLeft: sideCollapsed ? 8 : 10,
+          paddingRight: sideCollapsed ? 8 : 10,
+        }}
+        transition={{ type: "spring", stiffness: 420, damping: 34 }}
+      >
         <div className="ai-side-topbar">
           <div className="ai-side-brand">
             <span className="ai-side-logo">
               <Icon name="spark" />
             </span>
-            <div className="ai-side-brand-text">
-              <strong>Zuzu AI</strong>
-              <span>自动化转换工作台</span>
-            </div>
+            <AnimatePresence>
+              {!sideCollapsed && (
+                <motion.div
+                  className="ai-side-brand-text"
+                  initial={{ opacity: 0, width: 0 }}
+                  animate={{ opacity: 1, width: "auto" }}
+                  exit={{ opacity: 0, width: 0 }}
+                  transition={{ duration: 0.2, ease: "easeInOut" }}
+                >
+                  <strong>Zuzu AI</strong>
+                  <span>自动化转换工作台</span>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
 
           <button
@@ -382,73 +409,82 @@ export function ZuzuAiPanel({ settings, onOpenSettings }: ZuzuAiPanelProps) {
           </button>
         </div>
 
-        {!sideCollapsed ? (
-          <>
-            <button type="button" className="ai-side-new" onClick={startFreshChat}>
-              <Icon name="plus" />
-              新建任务
-            </button>
+        <AnimatePresence>
+          {!sideCollapsed && (
+            <motion.div
+              key="sidebar-sections"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              style={{ display: "flex", flexDirection: "column", gap: "14px", minHeight: 0, flex: 1 }}
+            >
+              <button type="button" className="ai-side-new" onClick={startFreshChat}>
+                <Icon name="plus" />
+                新建任务
+              </button>
 
-            <nav className="ai-side-section">
-              <p className="ai-side-label">快捷工作流</p>
-              <ul className="ai-side-list">
-                {WORKFLOWS.map((wf) => (
-                  <li key={wf.id}>
-                    <button type="button" className="ai-side-item" onClick={() => applyWorkflow(wf)}>
-                      <span className="ai-side-item-icon">
-                        <Icon name={wf.icon} />
-                      </span>
-                      <span className="ai-side-item-text">{wf.title}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </nav>
-
-            <div className="ai-side-section ai-side-history">
-              <p className="ai-side-label">
-                历史会话
-                {sessions.length > 0 ? <span className="ai-side-count">{sessions.length}</span> : null}
-              </p>
-              <ul className="ai-side-list ai-side-scroll">
-                {sessionList.length === 0 ? (
-                  <li className="ai-side-empty">暂无历史，描述需求即可开始。</li>
-                ) : (
-                  sessionList.map((s) => (
-                    <li
-                      key={s.signature}
-                      className={`ai-side-row ${s.signature === currentSession?.signature ? "active" : ""}`}
-                    >
-                      <button
-                        type="button"
-                        className="ai-side-item"
-                        onClick={() => selectExisting(s.signature)}
-                        title={s.signature}
-                      >
+              <nav className="ai-side-section">
+                <p className="ai-side-label">快捷工作流</p>
+                <ul className="ai-side-list">
+                  {WORKFLOWS.map((wf) => (
+                    <li key={wf.id}>
+                      <button type="button" className="ai-side-item" onClick={() => applyWorkflow(wf)}>
                         <span className="ai-side-item-icon">
-                          <Icon name="folder" />
+                          <Icon name={wf.icon} />
                         </span>
-                        <span className="ai-side-item-text">{s.label}</span>
-                        <span className="ai-side-item-badge">{s.messages.length}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="ai-side-remove"
-                        onClick={() => removeSession(s.signature)}
-                        aria-label="删除会话"
-                        title="删除"
-                      >
-                        <Icon name="close" />
+                        <span className="ai-side-item-text">{wf.title}</span>
                       </button>
                     </li>
-                  ))
-                )}
-              </ul>
-            </div>
-          </>
-        ) : null}
+                  ))}
+                </ul>
+              </nav>
 
-      </aside>
+              <div className="ai-side-section ai-side-history">
+                <p className="ai-side-label">
+                  历史会话
+                  {sessions.length > 0 ? <span className="ai-side-count">{sessions.length}</span> : null}
+                </p>
+                <ul className="ai-side-list ai-side-scroll">
+                  {sessionList.length === 0 ? (
+                    <li className="ai-side-empty">暂无历史，描述需求即可开始。</li>
+                  ) : (
+                    sessionList.map((s) => (
+                      <li
+                        key={s.signature}
+                        className={`ai-side-row ${s.signature === currentSession?.signature ? "active" : ""}`}
+                      >
+                        <button
+                          type="button"
+                          className="ai-side-item"
+                          onClick={() => selectExisting(s.signature)}
+                          title={s.signature}
+                        >
+                          <span className="ai-side-item-icon">
+                            <Icon name="folder" />
+                          </span>
+                          <span className="ai-side-item-text">{s.label}</span>
+                          <span className="ai-side-item-badge">{s.messages.length}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="ai-side-remove"
+                          onClick={() => removeSession(s.signature)}
+                          aria-label="删除会话"
+                          title="删除"
+                        >
+                          <Icon name="close" />
+                        </button>
+                      </li>
+                    ))
+                  )}
+                </ul>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+      </motion.aside>
 
       <div className="ai-main">
         <header className="ai-main-bar">
